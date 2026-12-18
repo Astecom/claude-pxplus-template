@@ -158,6 +158,24 @@ try {
     'server: disabled tools and dict.read false are not offered; pxplus_config cannot be disabled');
   names = toolNames(['--enable-dict-apply', '--profile', 'unattended'], { profiles: { unattended: { dict: { apply: false } } } });
   check(!names.includes('pxplus_dict_apply'), 'server: the unattended profile leaves pxplus_dict_apply out');
+
+  // dbg.enabled: off by default, the same rules as run.enabled
+  r = load({});
+  check(!r.settings.dbg.enabled, 'dbg off by default');
+  r = load({ argv: ['--enable-pxplus-dbg'] });
+  check(r.settings.dbg.enabled && r.sources['dbg.enabled'] === 'start flag --enable-pxplus-dbg', '--enable-pxplus-dbg turns dbg on');
+  r = load({ install: { dbg: { enabled: true } }, projectFile: { dbg: { enabled: false } } });
+  check(!r.settings.dbg.enabled && r.sources['dbg.enabled'] === 'project file', 'the installation file turns dbg on, a project file can turn it off');
+  r = load({ projectFile: { dbg: { enabled: true } } });
+  check(!r.settings.dbg.enabled && has(r, /dbg\.enabled true ignored/), 'a project file cannot turn dbg on');
+  r = load({ install: { dbg: { enabled: true, trace: 1 } } });
+  check(!r.settings.dbg.enabled && has(r, /unknown setting dbg\.trace/), 'an error in the dbg section: dbg off');
+  r = load({ install: '{ not json', argv: ['--enable-pxplus-dbg'] });
+  check(!r.settings.dbg.enabled, 'an installation file that is not JSON: dbg off, even with the start flag');
+  names = toolNames([], {});
+  check(!names.includes('pxplus_dbg') && names.includes('pxplus_trace_read'), 'server: pxplus_dbg not offered by default; pxplus_trace_read is');
+  names = toolNames(['--enable-pxplus-dbg'], {});
+  check(names.includes('pxplus_dbg'), 'server: --enable-pxplus-dbg offers pxplus_dbg');
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

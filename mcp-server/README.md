@@ -133,6 +133,36 @@ How the trace is made:
 
 `pxplus_trace_read` summarises a trace file in the project folder: the one from `keepTrace`, or one a program or test made itself. It gives the same summary, plus `search`. It only reads, works on every system and is always offered; `disable` can turn it off.
 
+## pxplus_dbg (off by default, Windows)
+
+`pxplus_dbg` looks at a running PxPlus process on the same machine, the way the DBG console command does. It uses the same `TSK(*...)` calls as `*cmd/system/dbg`, but only the ones that read. Each call starts a small helper, which connects, looks, and always disconnects again.
+
+| op | What it gives | TSK call |
+|---|---|---|
+| `tasks` | the PxPlus processes: pid, user, command | `*PROCESS LIST` |
+| `where` (pid) | running or stopped, statement, program | `*WHERE` |
+| `stack` (pid) | the CALL/GOSUB/FOR/WHILE stack | `*CALL LIST` |
+| `files` (pid) | the open files | `*FILE LIST` |
+| `list` (pid, from, to) | statements of the program it is in (around the current one by default); a protected program shows none | `*RETURN:"LST(PGM(n))"` |
+| `print` (pid, variable) | the value of one plain variable in the program the process is in now (a CALLed program has its own variables; globals are seen everywhere) | `*RETURN:"STR(var)"` |
+
+What it does not do:
+
+- **No changes to the process.** Nothing is halted, stepped, executed or killed: `*STOP`, `*RUN`, `*PROCEED`, `*EXECUTE` and `*QUIT` are never sent.
+- **Only plain variables in `print`.** It takes `X$`, `%G$`, `REC.FIELD$` or `A[3]`. A function, an `FN`, an object property or an expression is refused, because evaluating it would run code inside the process, in the middle of what it is doing.
+
+What the answers mean:
+
+- **Error #12** when connecting: there is no such PxPlus process.
+- **Error #86**: the process ended while it was looked at.
+- **Error #0**: the process is busy, for example inside a long `WAIT`, an `INVOKE WAIT` or a spawn. Try again.
+
+It works on Windows only. On macOS, `TSK(*PROCESS LIST)` is empty and `TSK(*OPEN)` gives Error #15 (measured with PxPlus 2023); Linux is not tested.
+
+It is off by default. Turn it on with the start flag `--enable-pxplus-dbg`, or with `dbg.enabled` in the installation file. Whoever turns it on decides that the AI may look into the PxPlus processes on that machine, including the values of their variables.
+
+`npm run check-dbg` tests it. On every system it checks which variables `print` accepts and that the helper sends only read calls. On Windows it also starts a target process of its own, looks at it with every op, and checks that the process runs on and ends with its values unchanged.
+
 ## What the server may do: settings
 
 The server is used by many people at many sites. It starts with only safe defaults turned on, and **whoever installs and configures it decides what more it may do at their site, and is responsible for that.** Without any settings file it behaves as described above.
@@ -178,6 +208,7 @@ The installation file lives outside `~/.pxplus-claude`, so a new install keeps i
 | `dict.log` | `PXPLUS_DICT_LOG` | log of every dictionary change | not allowed |
 | `run.enabled` | `--enable-pxplus-run` | offer `pxplus_run` | only `false` |
 | `run.maxSeconds` | `120` | longest run (1-120) | only lower |
+| `dbg.enabled` | `--enable-pxplus-dbg` | offer `pxplus_dbg` (Windows) | only `false` |
 | `disable` | `[]` | names of tools not to offer (not `pxplus_config`) | adds to the list |
 
 A value in the installation file wins over the start flag or environment variable it replaces; the flags and variables keep working as before.
@@ -188,7 +219,7 @@ A value in the installation file wins over the start flag or environment variabl
 
 ### Mistakes in a file
 
-The server always starts. A file that is not valid JSON, a setting it does not know or a wrong value is reported (stderr and `pxplus_config`), and the safe side is taken: the settings of that section in that file are not used, and `dict.apply` and `run.enabled` are off while their section has an error. Reading stays possible.
+The server always starts. A file that is not valid JSON, a setting it does not know or a wrong value is reported (stderr and `pxplus_config`), and the safe side is taken: the settings of that section in that file are not used, and `dict.apply`, `run.enabled` and `dbg.enabled` are off while their section has an error. Reading stays possible.
 
 `npm run check-settings` checks these rules (no PxPlus needed; it uses only temporary folders).
 

@@ -40,6 +40,10 @@ jobs:
         working-directory: mcp-server
         run: npm run check-trace
 
+      - name: Check dbg rules
+        working-directory: mcp-server
+        run: npm run check-dbg
+
       - name: Create release package
         run: |
           # Create temporary directory for packaging

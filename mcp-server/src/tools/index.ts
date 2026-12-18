@@ -5,6 +5,7 @@ import { searchDocsTool } from './searchDocs.js';
 import { compileTool } from './compileTool.js';
 import { getExecutablePathTool } from './getExecutablePath.js';
 import { runTool, traceReadTool } from './runTool.js';
+import { dbgTool } from './dbgTool.js';
 import { getDocTool, listDocsTool } from './getDoc.js';
 import { controlPropertiesTool } from './controlProperties.js';
 import { errorTool } from './errorTool.js';
@@ -47,6 +48,7 @@ const candidates: Array<{ tool: ToolHandler; offered: boolean }> = [
   { tool: getExecutablePathTool, offered: true },
   { tool: runTool, offered: current.run.enabled },
   { tool: traceReadTool, offered: true },
+  { tool: dbgTool, offered: current.dbg.enabled },
 ];
 
 const CONFIG_TOOL = 'pxplus_config';

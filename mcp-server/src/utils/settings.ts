@@ -24,6 +24,7 @@ dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.
 
 export const DICT_APPLY_FLAG = '--enable-dict-apply';
 export const RUN_FLAG = '--enable-pxplus-run';
+export const DBG_FLAG = '--enable-pxplus-dbg';
 export const PROFILE_FLAG = '--profile';
 export const PROJECT_FILE = '.pxplus-mcp.json';
 export const RUN_MAX_SECONDS = 120;
@@ -35,6 +36,7 @@ export interface Settings {
   pxplusExecutable: string;
   dict: { read: boolean; apply: boolean; autoFolders: string[]; log: string };
   run: { enabled: boolean; maxSeconds: number };
+  dbg: { enabled: boolean };
   disable: string[];
 }
 
@@ -72,10 +74,11 @@ const KEYS: Record<string, { kind: Kind; type: Type; min?: number; max?: number;
   'dict.log': { kind: 'installation', type: 'string', isPath: true },
   'run.enabled': { kind: 'open', type: 'boolean' },
   'run.maxSeconds': { kind: 'limit', type: 'number', min: 1, max: RUN_MAX_SECONDS },
+  'dbg.enabled': { kind: 'open', type: 'boolean' },
   'disable': { kind: 'closing', type: 'string[]' },
 };
 
-const SECTIONS = ['dict', 'run'];
+const SECTIONS = ['dict', 'run', 'dbg'];
 
 const DEFAULTS: Record<string, any> = {
   'pxplusExecutable': '',
@@ -85,11 +88,12 @@ const DEFAULTS: Record<string, any> = {
   'dict.log': '',
   'run.enabled': false,
   'run.maxSeconds': RUN_MAX_SECONDS,
+  'dbg.enabled': false,
   'disable': [],
 };
 
 /** Switches turned off when the file that should say something about them cannot be read or is wrong */
-const RISKY = ['dict.apply', 'run.enabled'];
+const RISKY = ['dict.apply', 'run.enabled', 'dbg.enabled'];
 
 interface Parsed {
   values: Record<string, any>;
@@ -275,6 +279,10 @@ export function loadSettings(input: LoadInput): SettingsReport {
     values['run.enabled'] = true;
     sources['run.enabled'] = `start flag ${RUN_FLAG}`;
   }
+  if (input.argv.includes(DBG_FLAG)) {
+    values['dbg.enabled'] = true;
+    sources['dbg.enabled'] = `start flag ${DBG_FLAG}`;
+  }
   if (input.env.PXPLUS_EXECUTABLE_PATH) {
     values['pxplusExecutable'] = input.env.PXPLUS_EXECUTABLE_PATH;
     sources['pxplusExecutable'] = 'PXPLUS_EXECUTABLE_PATH';
@@ -393,6 +401,7 @@ export function loadSettings(input: LoadInput): SettingsReport {
       pxplusExecutable: values['pxplusExecutable'],
       dict: { read: values['dict.read'], apply: values['dict.apply'], autoFolders: values['dict.autoFolders'], log: values['dict.log'] },
       run: { enabled: values['run.enabled'], maxSeconds: values['run.maxSeconds'] },
+      dbg: { enabled: values['dbg.enabled'] },
       disable: values['disable'],
     },
     sources: { ...sources, profile: profileSource },
