@@ -14,7 +14,7 @@ import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { config } from '../dist/utils/config.js';
-import { dictReadTool, dictCheckTool, dictEmbeddedTool, dictApplyTool, readRecordsTool } from '../dist/tools/dictTools.js';
+import { dictReadTool, dictCheckTool, dictEmbeddedTool, dictApplyTool, readRecordsTool, parseKeyDefinition } from '../dist/tools/dictTools.js';
 
 if (!config.pxplusExecutablePath) {
   console.log('PxPlus is not configured (PXPLUS_EXECUTABLE_PATH); dictionary checks skipped');
@@ -165,6 +165,41 @@ try {
   check(def.columns?.map(c => c.name).join(',') === 'Nummer,Naam2,Plaats' && def.file?.sameAsDictionary === true,
     `the file matches the dictionary after adjust_file (${def.iolist})`);
   check(def.indexes?.find(i => i.name === 'OpNaam')?.segments?.[1]?.descending === true, 'the new index has a descending segment');
+  // The keys as PxPlus itself compares them (*dict/dd_updt): file and dictionary the same after adjust_file
+  const dkeys = def.keys?.dictionary?.keys || [];
+  check(def.keys?.differences?.length === 0 && def.keys.file?.definition === def.keys.dictionary.definition
+    && dkeys.length === 2 && dkeys[0].segments[0].length === 8 && dkeys[1].segments.length === 2 && dkeys[1].segments[1].descending === true,
+    `dict_read gives the keys of file and dictionary, per segment (${def.keys?.file?.definition} / ${def.keys?.dictionary?.definition})`);
+
+  // An index only in the dictionary: the keys differ until adjust_file
+  await apply([{ op: 'add_index', table: 'Klant', index: { name: 'OpPlaats', segments: [{ column: 'Plaats' }, { column: 'Nummer' }] } }]);
+  const newKey = (await dictReadTool.handler({ dir, table: 'Klant' })).data || {};
+  const newKeyCheck = (await dictCheckTool.handler({ dir })).data?.results?.find(t => t.name === 'Klant');
+  check(newKey.keys?.differences?.includes('keys') && newKey.file?.sameAsDictionary === false && newKey.keys.dictionary.keys.length === 3 && newKey.keys.file.keys.length === 2
+    && newKeyCheck?.findings.some(f => /^keys differ: file .* \/ dictionary .*\(adjust_file\)$/.test(f)),
+    `an index only in the dictionary: dict_read and dict_check say the keys differ (${JSON.stringify(newKeyCheck?.findings)})`);
+  await apply([{ op: 'drop_index', table: 'Klant', index: 'OpPlaats' }]);
+  const keyBack = (await dictCheckTool.handler({ dir })).data?.results?.find(t => t.name === 'Klant');
+  check(keyBack && keyBack.findings.length === 0, `without it the keys match again (${JSON.stringify(keyBack?.findings)})`);
+
+  // A longer column: the records of the file are too small for the dictionary
+  await apply([{ op: 'update_column', table: 'Klant', column: 'Plaats', set: { length: 300 } }]);
+  const tooSmall = (await dictCheckTool.handler({ dir })).data?.results?.find(t => t.name === 'Klant');
+  const tooSmallRead = (await dictReadTool.handler({ dir, table: 'Klant' })).data || {};
+  check(tooSmall?.findings.some(f => /^records too small: file \d+ bytes, dictionary \d+ \(adjust_file\)$/.test(f)) && tooSmallRead.keys?.differences?.join() === 'record size'
+    && tooSmallRead.file?.sameAsDictionary === false,
+    `a longer column: the record size of the file is too small (${JSON.stringify(tooSmall?.findings)})`);
+  await apply([{ op: 'update_column', table: 'Klant', column: 'Plaats', set: { length: def.columns.find(c => c.name === 'Plaats').length } }]);
+  const sizeBack = (await dictCheckTool.handler({ dir })).data?.results?.find(t => t.name === 'Klant');
+  check(sizeBack && sizeBack.findings.length === 0, `back to its length, all well again (${JSON.stringify(sizeBack?.findings)})`);
+
+  // The form of a key definition: names, auto-increment, external keys, options
+  const parsed = parseKeyDefinition('["OpNummer":1:1:8],[1:1:6:"+"],10,[1:1:8]+[2:3:4:"B.2"],[KEY:1:10]');
+  check(parsed.length === 5 && parsed[0].segments[0].field === 1 && parsed[0].segments[0].length === 8
+    && parsed[1].segments[0].autoIncrement === true && parsed[2].externalSize === 10
+    && parsed[3].segments[1].offset === 3 && parsed[3].segments[1].options === 'B.2' && !parsed[3].segments[1].descending
+    && parsed[4].segments[0].field === 'KEY',
+    `key definitions are read per segment (${JSON.stringify(parsed)})`);
 
   const read = (await readRecordsTool.handler({ dir, table: 'Klant', key: 'K2', max: 1 })).data || {};
   check(read.count === 1 && read.records[0].values['NAAM2$'] === 'Klant 2' && read.nextKey === 'K3',
@@ -223,6 +258,20 @@ try {
     `dict_check finds a column not yet in the file and a file that does not open (${JSON.stringify(health.results?.map(t => [t.name, t.findings]))})`);
   const healthy = (await dictCheckTool.handler({ dir, prefixProgram: io + '/' })).data?.results?.find(t => t.name === 'Log');
   check(healthy && healthy.findings.length === 0 && healthy.records === 0, `with prefixProgram the Log table is healthy (${JSON.stringify(healthy?.findings)})`);
+
+  // read_records gives every character as it is: TAB, LF and CR in the data and in the key
+  pxplus([`OPEN (1,IOL=*)"${join(dir, 'klant')}"`, 'nummer$="X"+$09$+"Y",naam2$="a"+$0A$+"b"+$0D$+"c"+$09$+"d",plaats$="P"', 'WRITE (1)', 'CLOSE (1)', 'END']);
+  const ctl = (await readRecordsTool.handler({ dir, table: 'Klant', key: 'X\tY', max: 1 })).data || {};
+  check(ctl.count === 1 && ctl.records[0].key === 'X\tY' && ctl.records[0].values['NAAM2$'] === 'a\nb\rc\td' && ctl.records[0].values['PLAATS$'] === 'P' && ctl.nextKey === null,
+    `read_records keeps TAB, LF and CR in keys and fields, and finds a key with a TAB (${JSON.stringify(ctl.records?.[0])})`);
+  // Another field separator: the fields are still split
+  const nulFile = join(dir, 'nulsep');
+  pxplus([`KEYED "${nulFile}",[1:1:4],0,-256,SEP=$00$`, `OPEN (1)"${nulFile}"`, 'WRITE (1)"N1","een"+$8A$+"twee","drie"', 'CLOSE (1)', 'END']);
+  const nulRead = await readRecordsTool.handler({ file: nulFile });
+  const nul = nulRead.data || {};
+  const nulFields = nul.records?.[0] ? [...Object.values(nul.records[0].values), ...(nul.records[0].extra || [])] : [];
+  check(nul.count === 1 && nulFields.join('|') === 'N1|een\x8atwee|drie',
+    `a file with SEP=$00$ and no IOList in it is split on its own separator (${JSON.stringify(nul.records?.[0])}${nulRead.error || ''})`);
 
   const removed = await apply([
     { op: 'delete_file', table: 'Klant' },

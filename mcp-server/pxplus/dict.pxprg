@@ -27,7 +27,7 @@
 !   OK <step> <text> / FAIL <step> <text> (the run stops) / DONE
 !   TOUCH <step> <file> for each physical file a step changes (also in a dry
 !   run; the MCP server checks them against the folders it may change alone)
-!   and for reading TABLE, COLUMN, INDEX, IOLIST, FILE, RECORD and CHECK lines.
+!   and for reading TABLE, COLUMN, INDEX, IOLIST, FILE, KEYS, RECORD and CHECK lines.
 ! ============================================================================
 !
 SETERR ERRH
@@ -1117,29 +1117,96 @@ THEN missing$=missing$+TBL(missing$="",",","")+fld$
 WEND
 IF missing$<>"" \
 THEN found$=found$+"; in the dictionary, not in the file: "+missing$+" (adjust_file)"
-GOSUB KEYS_DIFFER
-IF keysdiff$<>"" \
-THEN found$=found$+"; keys differ: "+keysdiff$
 }
+}
+! Keys, separator and record size: as AdjustTable (*dict/dd_updt) decides
+! whether the file must be made again
+IF exists AND openerr$="" THEN {
+GOSUB FILE_KEYS
+GOSUB DICT_KEYS
+GOSUB KEYS_FINDINGS
 }
 IF found$<>"" \
 THEN found$=found$(3)
 RETURN
 !
-! The key names of the file against the index names of the dictionary
-KEYS_DIFFER:
-keysdiff$="",fkeys$=""
-OPEN INPUT (9,ERR=*NEXT)pf$
-fkeys$=FIN(9,"KEY_NAMES",ERR=*NEXT)
-CLOSE (9,ERR=*NEXT)
-fkeys$=UCS(SUB(fkeys$,SEP,","))
-dkeys$=UCS(SUB(db'GetIndexList$(tname$,","),SEP,","))
-IF fkeys$<>"" AND fkeys$(LEN(fkeys$),1)<>"," \
-THEN fkeys$=fkeys$+","
-IF dkeys$<>"" AND dkeys$(LEN(dkeys$),1)<>"," \
-THEN dkeys$=dkeys$+","
-IF fkeys$<>dkeys$ \
-THEN keysdiff$="file "+TBL(fkeys$="",fkeys$,"(none)")+" / dictionary "+TBL(dkeys$="",dkeys$,"(none)")
+! fkdef$, fkiol$, fsep$, frsz of the file: what *dict/dd_updt compares
+! fkdef$ as **key.inf gives it, e.g. [1:1:8],[2:1:30:"D"]+[1:1:8]
+FILE_KEYS:
+fkdef$="",fkiol$="",fsep$="",frsz=0,fkok=0
+OPEN INPUT (9,ERR=*NEXT)pf$; fkok=1
+IF fkok THEN {
+CALL "**key.inf",ERR=*NEXT,9,fkdef$
+fkiol$=LST(IOL(9:KEY,ERR=*NEXT)),fkiol$=UCS(MID(fkiol$,POS(" "=fkiol$)+1))
+fsep$=SEP(9,ERR=*NEXT)
+frsz=NUM(FIN(9,"RECORD_SIZE",ERR=*NEXT),ERR=*NEXT)
+CLOSE (9)
+}
+RETURN
+!
+! dkdef$, dkiol$, dsep$, drsz: what the dictionary makes of tname$, worked out
+! by *dict/keys;Get_key_str as *dict/dd_updt does (read-only: the
+! dictionary files are opened for input); dkerr$ when that fails
+DICT_KEYS:
+dkdef$="",dkiol$="",dsep$=SEP,drsz=0,dkerr$="",dniol$="",dxacc=0,ddfkey$=""
+ddp$=TBL(dbdir$="",dbdir$,ddir$)
+ddfch=HFN,ddfok=0
+OPEN INPUT (ddfch,IOL=DDFIOL,REC=DDF$,ERR=*NEXT)ddp$+"/providex.ddf"; ddfok=1
+IF ddfok THEN {
+READ (ddfch,KEY=tname$,KNO=1,DOM=*NEXT); ddfkey$=KEC(ddfch,KNO=0)
+CLOSE (ddfch)
+}
+IF ddfkey$="" THEN {
+dkerr$="table "+tname$+" not found in providex.ddf"
+RETURN
+}
+IF DDF.SEP$<>"" THEN {
+IF UCS(DDF.SEP$)="NONE" \
+THEN dsep$="" \
+ELSE dsep$=EVS(DDF.SEP$,ERR=*NEXT)
+}
+ddech=HFN,ddeok=0
+OPEN INPUT (ddech,IOL=DDEIOL,REC=DDE$,ERR=*NEXT)ddp$+"/providex.dde"; ddeok=1
+IF NOT(ddeok) THEN {
+dkerr$="providex.dde does not open"
+RETURN
+}
+gkok=0
+CALL "*dict/keys;Get_key_str",ERR=*NEXT,ddech,ddfkey$,dkdef$,dniol$,drsz,dxacc,dkerr$,dkiol$,dsep$; gkok=1
+CLOSE (ddech)
+IF NOT(gkok) AND dkerr$="" \
+THEN dkerr$=MSG(ERR)
+! The record size the file gets (*dict/dd_updt, UPDATE_PHYS)
+IF POS("F"=DDF.OPTIONS$)=0 AND POS("X"=DDF.OPTIONS$)<>0 \
+THEN drsz=MIN(drsz,30256)
+IF drsz<=30256 \
+THEN drsz=0-(INT(drsz/128)*128+256)
+IF POS("F"=DDF.OPTIONS$) \
+THEN drsz=ABS(drsz)
+RETURN
+!
+! A separator as text: $8A$, or "none"
+SEP_TEXT:
+septxt$=TBL(sepv$="","$"+HTA(sepv$)+"$","none")
+RETURN
+!
+! What differs, in the words of CHECK: found$ grows
+KEYS_FINDINGS:
+IF dkerr$<>"" THEN {
+found$=found$+"; the keys of the dictionary cannot be worked out: "+dkerr$
+RETURN
+}
+IF fkdef$<>dkdef$ OR UCS(fkiol$)<>UCS(dkiol$) \
+THEN found$=found$+"; keys differ: file "+TBL(fkdef$="",fkdef$,"(none)")+" / dictionary "+TBL(dkdef$="",dkdef$,"(none)")+" (adjust_file)"
+IF fsep$<>dsep$ THEN {
+sepv$=fsep$
+GOSUB SEP_TEXT
+st1$=septxt$,sepv$=dsep$
+GOSUB SEP_TEXT
+found$=found$+"; separator differs: file "+st1$+" / dictionary "+septxt$+" (adjust_file)"
+}
+IF ABS(drsz)>ABS(frsz) \
+THEN found$=found$+"; records too small: file "+STR(ABS(frsz))+" bytes, dictionary "+STR(ABS(drsz))+" (adjust_file)"
 RETURN
 !
 ! --- Reading -----------------------------------------------------------------
@@ -1191,6 +1258,20 @@ GOSUB CLEAN
 ln$=MARK$+TB$+"FILE"+TB$+cv$
 GOSUB EMIT
 }
+! KEYS: file key, dictionary key, file separator, dictionary separator, file
+! record size, dictionary record size, file key IOList, dictionary key
+! IOList (external key), why the dictionary key could not be worked out
+tname$=ti'Name$
+GOSUB FILE_KEYS
+GOSUB DICT_KEYS
+sepv$=fsep$
+GOSUB SEP_TEXT
+st1$=TBL(fkok,"",septxt$),sepv$=dsep$
+GOSUB SEP_TEXT
+cv$=fkdef$+FS$+dkdef$+FS$+st1$+FS$+septxt$+FS$+TBL(fkok,"",STR(ABS(frsz)))+FS$+STR(ABS(drsz))+FS$+fkiol$+FS$+dkiol$+FS$+dkerr$
+GOSUB CLEAN
+ln$=MARK$+TB$+"KEYS"+TB$+cv$
+GOSUB EMIT
 note$="read table "+tname$
 GOSUB OK
 RETURN
@@ -1262,7 +1343,10 @@ NEXT
 RETURN
 !
 ! Records, read-only: from a table of the dictionary or (target "file") a file
-! KEY=start (first key >= start), KNO=key number, MAX=number of records
+! KEY=start (first key >= start) or KEYHEX=the same in hex (a key with a TAB
+! or another control character), KNO=key number, MAX=number of records.
+! Keys and records go out in hex (HTA), so no character is lost: SEPARATOR
+! (the file's field separator, hex; empty: none), RECORD key record, NEXTKEY
 READ_RECORDS:
 IF f$[3]="file" THEN {
 pf$=tname$
@@ -1275,6 +1359,17 @@ GOSUB FILE_STATE
 pn$="KEY"
 GOSUB PROP_OF
 start$=pv$
+pn$="KEYHEX"
+GOSUB PROP_OF
+IF pv$<>"" THEN {
+hexok=0
+start$=ATH(pv$,ERR=*NEXT); hexok=1
+IF NOT(hexok) THEN {
+note$="KEYHEX is not hexadecimal: "+pv$
+GOSUB FAIL
+RETURN
+}
+}
 pn$="KNO"
 GOSUB PROP_OF
 kno=NUM("0"+pv$)
@@ -1285,6 +1380,10 @@ IF maxrec<=0 \
 THEN maxrec=20
 opened=0
 OPEN INPUT (9,IOL=*,ERR=*NEXT)pf$; opened=1
+! No IOList in the file (Error #84): read it without; the fields have no names
+IF NOT(opened) AND ERR=84 THEN {
+OPEN INPUT (9,ERR=*NEXT)pf$; opened=1
+}
 IF NOT(opened) THEN {
 note$="cannot open "+pf$+" ("+MSG(ERR)+")"
 GOSUB FAIL
@@ -1299,6 +1398,10 @@ cv$=fiol$
 GOSUB CLEAN
 ln$=MARK$+TB$+"IOLIST"+TB$+cv$
 GOSUB EMIT
+rsep$=SEP
+rsep$=SEP(9,ERR=*NEXT)
+ln$=MARK$+TB$+"SEPARATOR"+TB$+HTA(rsep$)
+GOSUB EMIT
 ! Position on the first key >= start; then read on
 r$="",got=0
 READ RECORD (9,KNO=kno,KEY=start$,DOM=*NEXT)r$; got=1
@@ -1311,13 +1414,9 @@ READ RECORD (9,END=*NEXT)r$; more=1
 IF more THEN {
 got=0
 nrec++
+k$=""
 k$=KEC(9,ERR=*NEXT)
-cv$=k$
-GOSUB CLEAN
-rk$=cv$
-cv$=SUB(r$,TB$," ")
-cv$=SUB(SUB(cv$,$0A$," "),$0D$," ")
-ln$=MARK$+TB$+"RECORD"+TB$+rk$+TB$+SUB(cv$,SEP,TB$)
+ln$=MARK$+TB$+"RECORD"+TB$+HTA(k$)+TB$+HTA(r$)
 GOSUB EMIT
 }
 WEND
@@ -1325,8 +1424,17 @@ nextkey$=""
 IF more \
 THEN nextkey$=KEY(9,END=*NEXT)
 CLOSE (9)
+IF nextkey$<>"" THEN {
+ln$=MARK$+TB$+"NEXTKEY"+TB$+HTA(nextkey$)
+GOSUB EMIT
+}
 cv$=nextkey$
 GOSUB CLEAN
 note$="read "+STR(nrec)+" record(s) of "+pf$+TBL(nextkey$="",", next key: "+cv$,"")
 GOSUB OK
 RETURN
+!
+! The records of providex.ddf and providex.dde, as *dict/dd_updt reads them
+! (with REC=DDF$ and REC=DDE$, which *dict/keys;Get_key_str expects)
+DDFIOL: IOLIST NAME$,PATH$,LST_UPD$,FILE_PROC$,OWNER$,LST_PHYS_UPD$,DESC$,GROUP$,EXTENSION$,ALTIOLIST$,SEP$,FILE_SEC$,FILE_NOTES$,OPTIONS$,VERSION$,BLOCKSIZE$,FILEFLAGS$
+DDEIOL: IOLIST IOLOBJ$,NAME$,DESC$,TYPE$,LEN$,OCC$,FORMAT$,VALID$,PRINT$,HELP$,NOTES$,KEYDEF$,QUERY$,CLASS$,FLAGS$,DFLT$,ALT_NAME$,USER_TAG$,ELEM_SEC$,ELEM_EXT$,ORIGINATOR$,ELEMENTTIP$
