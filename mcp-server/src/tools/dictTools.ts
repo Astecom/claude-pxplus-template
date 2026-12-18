@@ -93,21 +93,117 @@ function indexOf(parts: string[]) {
   };
 }
 
+/** Split at `sep`, but not inside [...] or "..." */
+function splitTop(text: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, quoted = false, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && ch === '[') depth++;
+    else if (!quoted && ch === ']') depth--;
+    else if (!quoted && depth === 0 && ch === sep) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+export interface KeySegment {
+  /** Field number in the record, or "KEY" for a part of an external key */
+  field: number | string;
+  offset: number;
+  length: number;
+  /** The options as PxPlus writes them, e.g. "D", "B.2", "+" */
+  options?: string;
+  descending?: true;
+  autoIncrement?: true;
+}
+
+export interface KeyDefinition {
+  /** Size of an external key (the key is not a field of the record) */
+  externalSize?: number;
+  segments: KeySegment[];
+}
+
+/**
+ * A key definition as **key.inf and *dict/keys;Get_key_str give it (the same
+ * form as KEYED): keys separated by ",", segments by "+", e.g.
+ * [1:1:8],[2:1:30:"D"]+[1:1:8]; a number alone is an external key.
+ */
+export function parseKeyDefinition(text: string): KeyDefinition[] {
+  if (!text.trim()) return [];
+  return splitTop(text.trim(), ',').map(key => {
+    key = key.trim();
+    if (/^\d+$/.test(key)) return { externalSize: Number(key), segments: [] };
+    const segments = splitTop(key, '+').filter(s => s.trim()).map(raw => {
+      const inner = raw.trim().replace(/^\[/, '').replace(/\]$/, '');
+      // A name in front (FIN KEY_DEFINITION): "OpNummer":1:1:8
+      const parts = splitTop(inner, ':').map(p => p.trim());
+      if (parts[0]?.startsWith('"') && parts.length > 3) parts.shift();
+      const [field, offset, length, opts] = parts;
+      const options = opts ? opts.replace(/^"|"$/g, '') : '';
+      const segment: KeySegment = {
+        field: /^\d+$/.test(field) ? Number(field) : field,
+        offset: Number(offset),
+        length: Number(length)
+      };
+      if (options) segment.options = options;
+      if (options.includes('D')) segment.descending = true;
+      if (options.includes('+')) segment.autoIncrement = true;
+      return segment;
+    });
+    return { segments };
+  });
+}
+
+/** The KEYS line: the keys of the file next to those the dictionary gives it */
+function keysOf(parts: string[] | undefined) {
+  if (!parts) return undefined;
+  const [, fileDef, dictDef, fileSep, dictSep, fileSize, dictSize, fileKiol, dictKiol, error] = parts;
+  const fileThere = fileSep !== '';
+  const differences: string[] = [];
+  if (error) differences.push(`the keys of the dictionary cannot be worked out: ${error}`);
+  else if (fileThere) {
+    if (fileDef !== dictDef || (fileKiol || '').toUpperCase() !== (dictKiol || '').toUpperCase()) differences.push('keys');
+    if (fileSep !== dictSep) differences.push('separator');
+    if (Number(dictSize) > Number(fileSize)) differences.push('record size');
+  }
+  return {
+    dictionary: {
+      definition: dictDef || undefined, keys: parseKeyDefinition(dictDef || ''),
+      externalKeyIolist: dictKiol || undefined, separator: dictSep, recordSize: Number(dictSize) || undefined
+    },
+    file: fileThere ? {
+      definition: fileDef || undefined, keys: parseKeyDefinition(fileDef || ''),
+      externalKeyIolist: fileKiol || undefined, separator: fileSep, recordSize: Number(fileSize) || undefined
+    } : undefined,
+    // What adjust_file would change, as *dict/dd_updt compares
+    differences: fileThere || error ? differences : undefined,
+    error: error || undefined
+  };
+}
+
 function definitionOf(result: DictResult) {
   const table = result.lines.find(l => l[0] === 'TABLE');
   const iolist = result.lines.find(l => l[0] === 'IOLIST');
   const file = result.lines.find(l => l[0] === 'FILE');
+  const keys = keysOf(result.lines.find(l => l[0] === 'KEYS'));
   const fileIolist = file ? file[1] : undefined;
   return {
     table: table ? tableOf(table) : undefined,
     columns: result.lines.filter(l => l[0] === 'COLUMN').map(columnOf),
     indexes: result.lines.filter(l => l[0] === 'INDEX').map(indexOf),
     iolist: iolist ? iolist[1] : undefined,
+    keys,
     file: file ? {
       iolist: fileIolist,
       keys: (file[2] || '').split(',').filter(Boolean),
-      // The file follows the dictionary only after adjust_file
-      sameAsDictionary: iolist ? fileIolist === iolist[1] : undefined
+      // The file follows the dictionary only after adjust_file: fields, keys,
+      // separator and record size
+      sameAsDictionary: iolist ? fileIolist === iolist[1] && (!keys?.differences || keys.differences.length === 0) : undefined
     } : undefined
   };
 }
@@ -116,7 +212,7 @@ function definitionOf(result: DictResult) {
 
 export const dictReadTool: ToolHandler = {
   name: 'pxplus_dict_read',
-  description: 'Read the PxPlus data dictionary (providex.ddf/.dde) in a folder. Without a table: all tables with group, physical file, embedded IO program, whether the file exists and its number of records. With a table: its columns, indexes, IOList and the state of its physical file (does it match the dictionary). Read-only. A file with an embedded IO program only opens when the program is found: give prefixProgram or setup, otherwise its openError says why (Error #121).',
+  description: 'Read the PxPlus data dictionary (providex.ddf/.dde) in a folder. Without a table: all tables with group, physical file, embedded IO program, whether the file exists and its number of records. With a table: its columns, indexes, IOList, the keys per segment (field, offset, length, options such as D or +) with the separator and record size, of the dictionary and of its physical file, and whether the file matches the dictionary (as AdjustTable decides: fields, keys, separator, record size). Read-only. A file with an embedded IO program only opens when the program is found: give prefixProgram or setup, otherwise its openError says why (Error #121).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -148,7 +244,7 @@ export const dictReadTool: ToolHandler = {
 
 export const dictCheckTool: ToolHandler = {
   name: 'pxplus_dict_check',
-  description: 'Check every table of a PxPlus data dictionary: is its physical file there, does it open (an embedded IO program not found gives Error #121), do its fields and keys match the dictionary, has it a primary key. Read-only. Returns the tables with findings first; give prefixProgram or setup for files with an embedded IO program.',
+  description: 'Check every table of a PxPlus data dictionary: is its physical file there, does it open (an embedded IO program not found gives Error #121), do its fields, keys, separator and record size match the dictionary (compared as AdjustTable does), has it a primary key. Read-only. Returns the tables with findings first; give prefixProgram or setup for files with an embedded IO program.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -229,7 +325,10 @@ export const readRecordsTool: ToolHandler = {
         return { success: false, error: 'Give file, or dir and table' };
       }
       const max = Math.min(Math.max(1, Math.trunc(args.max || 20)), 1000);
-      const props = { KEY: args.key, KNO: args.kno !== undefined ? Math.trunc(args.kno) : undefined, MAX: max };
+      const encoding = args.encoding || 'latin1';
+      // In hex: a key may hold a TAB or another control character
+      const keyHex = args.key ? Buffer.from(args.key, encoding).toString('hex').toUpperCase() : undefined;
+      const props = { KEYHEX: keyHex, KNO: args.kno !== undefined ? Math.trunc(args.kno) : undefined, MAX: max };
       const dir = args.dir || (args.file!.replace(/[\\/][^\\/]*$/, '') || '.');
       const step: DictStep = args.file
         ? { op: 'read_records', table: args.file, target: 'file', props }
@@ -240,18 +339,34 @@ export const readRecordsTool: ToolHandler = {
 
       const iolist = result.lines.find(l => l[0] === 'IOLIST');
       const names = iolist ? iolistNames(iolist[1]) : [];
-      const records = result.lines.filter(l => l[0] === 'RECORD').map(([, key, ...fields]) => {
+      // Keys and records come in hex: every character as it is in the file (TAB, LF, CR too)
+      const text = (hex: string) => Buffer.from(hex || '', 'hex').toString(encoding);
+      const sepLine = result.lines.find(l => l[0] === 'SEPARATOR');
+      const separator = sepLine ? Buffer.from(sepLine[1], 'hex') : Buffer.from([0x8a]);
+      const records = result.lines.filter(l => l[0] === 'RECORD').map(([, keyHex, recordHex]) => {
+        const key = text(keyHex);
+        // Split on the bytes, then decode: in UTF-8 $8A$ alone is no character
+        const bytes = Buffer.from(recordHex || '', 'hex');
+        const fields: string[] = [];
+        if (!separator.length) fields.push(bytes.toString(encoding)); // fixed-length fields: one value
+        else {
+          let start = 0, at: number;
+          while ((at = bytes.indexOf(separator, start)) >= 0) {
+            fields.push(bytes.subarray(start, at).toString(encoding));
+            start = at + separator.length;
+          }
+          fields.push(bytes.subarray(start).toString(encoding));
+        }
         // A record ends with a field separator: one empty field too many
         if (fields.length > names.length && fields[fields.length - 1] === '') fields.pop();
         const values: Record<string, string> = {};
         names.forEach((name, i) => { values[name] = fields[i] ?? ''; });
         return fields.length > names.length ? { key, values, extra: fields.slice(names.length) } : { key, values };
       });
-      const summary = result.steps[result.steps.length - 1]?.text || '';
-      const next = summary.match(/, next key: (.*)$/);
+      const next = result.lines.find(l => l[0] === 'NEXTKEY');
       return {
         success: true,
-        data: { iolist: iolist ? iolist[1] : undefined, count: records.length, records, nextKey: next ? next[1] : null }
+        data: { iolist: iolist ? iolist[1] : undefined, count: records.length, records, nextKey: next ? text(next[1]) : null }
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error while reading records' };
