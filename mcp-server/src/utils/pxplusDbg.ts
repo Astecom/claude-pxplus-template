@@ -9,6 +9,9 @@ import { config } from './config.js';
  * (*cmd/system/dbg): *PROCESS LIST, *OPEN:id, *WHERE, *CALL LIST, *FILE LIST, *RETURN:expr and *CLOSE.
  * Never *EXECUTE, *STOP, *RUN, *PROCEED or *QUIT: nothing is changed in, halted in or run in the process, apart from
  * evaluating a plain variable (print) or LST(PGM(n)) (list).
+ * Even so, a request served while the process runs can destroy a function value being returned (measured, see
+ * pxplusDbgSession.ts): the tool only uses this for a pid with dbg.attach and acceptRisk. Debugging a program the
+ * server starts itself goes through pxplusDbgSession.ts.
  *
  * Windows only: on macOS (PxPlus 2023) *PROCESS LIST is empty and *OPEN gives Error #15.
  */

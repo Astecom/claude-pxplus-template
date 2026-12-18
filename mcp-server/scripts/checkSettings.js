@@ -176,6 +176,18 @@ try {
   check(!names.includes('pxplus_dbg') && names.includes('pxplus_trace_read'), 'server: pxplus_dbg not offered by default; pxplus_trace_read is');
   names = toolNames(['--enable-pxplus-dbg'], {});
   check(names.includes('pxplus_dbg'), 'server: --enable-pxplus-dbg offers pxplus_dbg');
+
+  // dbg.start and dbg.attach: off by default, also with the start flag; only the installation file opens them
+  r = load({ argv: ['--enable-pxplus-dbg'] });
+  check(!r.settings.dbg.start && !r.settings.dbg.attach, 'dbg.start and dbg.attach off by default, also with --enable-pxplus-dbg');
+  r = load({ install: { dbg: { enabled: true, start: true, attach: true } } });
+  check(r.settings.dbg.start && r.settings.dbg.attach, 'the installation file turns dbg.start and dbg.attach on');
+  r = load({ install: { dbg: { start: true, attach: true } }, projectFile: { dbg: { attach: false } } });
+  check(r.settings.dbg.start && !r.settings.dbg.attach && r.sources['dbg.attach'] === 'project file', 'a project file can turn dbg.attach off');
+  r = load({ projectFile: { dbg: { start: true, attach: true } } });
+  check(!r.settings.dbg.start && !r.settings.dbg.attach && has(r, /dbg\.start true ignored/), 'a project file cannot turn dbg.start or dbg.attach on');
+  r = load({ install: { dbg: { start: true, attach: 'yes' } } });
+  check(!r.settings.dbg.start && !r.settings.dbg.attach, 'an error in the dbg section: dbg.start and dbg.attach off');
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
