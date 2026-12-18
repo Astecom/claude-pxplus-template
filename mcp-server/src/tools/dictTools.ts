@@ -2,6 +2,8 @@ import { ToolHandler, ToolResponse, ToolContext } from '../types.js';
 import fs from 'fs';
 import path from 'path';
 import { isPxPlusConfigured, getConfigError } from '../utils/config.js';
+import { settings } from '../utils/settings.js';
+import { inside } from '../utils/paths.js';
 import { runDict, iolistNames, DictOptions, DictStep, DictResult, DEFAULT_DICT_TIMEOUT, MAX_DICT_TIMEOUT } from '../utils/pxplusDict.js';
 
 /**
@@ -379,39 +381,17 @@ function stepsOf(operation: any): DictStep[] {
 
 /**
  * Folders where pxplus_dict_apply may change a dictionary and its files without asking a person: set by whoever
- * starts the server (PXPLUS_DICT_AUTO, folders separated like PATH: ":" on macOS/Linux, ";" on Windows), never by
- * the model. For automatic processes, e.g. the worktree of a pipeline run.
+ * starts the server (PXPLUS_DICT_AUTO, folders separated like PATH: ":" on macOS/Linux, ";" on Windows, or
+ * dict.autoFolders in the installation file; a project file can only narrow them), never by the model. For automatic
+ * processes, e.g. the worktree of a pipeline run.
  */
 function autoFolders(): string[] {
-  return (process.env.PXPLUS_DICT_AUTO || '').split(path.delimiter).map(f => f.trim()).filter(Boolean).map(f => path.resolve(f));
-}
-
-/**
- * A path as it is compared: absolute, through symbolic links where it exists; on Windows without regard to case
- */
-function comparable(target: string): string {
-  let full = path.resolve(target);
-  try {
-    full = fs.realpathSync(full);
-  } catch {
-    // A file that is still to be made: its folder decides
-    try {
-      full = path.join(fs.realpathSync(path.dirname(full)), path.basename(full));
-    } catch {
-      // keep the resolved path
-    }
-  }
-  return process.platform === 'win32' ? full.toLowerCase() : full;
-}
-
-function inside(target: string, folder: string): boolean {
-  const relative = path.relative(comparable(folder), comparable(target));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return settings().dict.autoFolders;
 }
 
 /**
  * Whether this change may go without a person: the dictionary and every physical file it changes lie in a
- * folder of PXPLUS_DICT_AUTO. A relative physical file is found through PREFIX, so with prefix, prefixProgram or
+ * folder of PXPLUS_DICT_AUTO (dict.autoFolders). A relative physical file is found through PREFIX, so with prefix, prefixProgram or
  * setup its place is unknown and it does not count as inside.
  */
 function autoAllowed(dir: string, touched: string[], env: Environment): string | null {
@@ -430,7 +410,7 @@ function autoAllowed(dir: string, touched: string[], env: Environment): string |
  * Write one line to PXPLUS_DICT_LOG (when set): what was changed, where, and who agreed
  */
 function logChange(entry: Record<string, any>) {
-  const file = process.env.PXPLUS_DICT_LOG;
+  const file = settings().dict.log;
   if (!file) return;
   try {
     fs.appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), ...entry }) + '\n');
@@ -456,7 +436,7 @@ export const dictApplyTool: ToolHandler = {
     'Column and index changes reach an existing file only with adjust_file or load_definition.',
     'adjust_file takes the fields over BY NAME: a dropped or renamed column loses its data, so with records it refuses unless allowDataLoss. For a rename use load_definition instead (same fields in the same order, data kept).',
     'dryRun: check every operation and change nothing, and see the plan.',
-    'Without dryRun the server first checks the whole plan and then asks the person in Claude Code to agree (a form); only then it changes anything. Without a person (an automatic process) it changes only dictionaries in the folders its operator allowed (PXPLUS_DICT_AUTO).',
+    'Without dryRun the server first checks the whole plan and then asks the person in Claude Code to agree (a form); only then it changes anything. Without a person (an automatic process) it changes only dictionaries in the folders its operator allowed (PXPLUS_DICT_AUTO or dict.autoFolders; pxplus_config shows them).',
     'Files with an embedded IO program (e.g. a change logger) need prefixProgram or setup; adjust_file rewrites the records through it.'
   ].join(' '),
   inputSchema: {
@@ -518,7 +498,7 @@ export const dictApplyTool: ToolHandler = {
         } else if (answer.action === 'cancel') {
           return {
             success: false,
-            error: 'Nobody could agree to this change (no person, an automatic process) and the dictionary is not in a folder of PXPLUS_DICT_AUTO; nothing changed',
+            error: 'Nobody could agree to this change (no person, an automatic process) and the dictionary is not in a folder of PXPLUS_DICT_AUTO (dict.autoFolders); nothing changed',
             data: { plan: planSteps, files: touched }
           };
         } else {

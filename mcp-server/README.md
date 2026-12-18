@@ -105,7 +105,66 @@ claude mcp add --transport stdio pxplus -- node /absolute/path/to/mcp-server/dis
 node /absolute/path/to/mcp-server/dist/index.js --enable-pxplus-run
 ```
 
-macOS only; Claude Code runs PxPlus itself, as the instructions describe.
+macOS only; Claude Code runs PxPlus itself, as the instructions describe. `run.enabled` in the installation file does the same as the flag (see below).
+
+## What the server may do: settings
+
+The server is used by many people at many sites. It starts with only safe defaults turned on, and **whoever installs and configures it decides what more it may do at their site, and is responsible for that.** Without any settings file it behaves as described above.
+
+### The two files
+
+| File | Where | Who |
+|---|---|---|
+| Installation file | `~/.config/pxplus-mcp/pxplus-mcp.json` (macOS, Linux; `$XDG_CONFIG_HOME` when set), `%APPDATA%\pxplus-mcp\pxplus-mcp.json` (Windows), or the file named in `PXPLUS_MCP_CONFIG` | whoever runs the server; it may turn things on |
+| Project file | `.pxplus-mcp.json` in the folder the server runs in (the project) | the project; it may only **close**: turn off, lower, narrow |
+
+The installation file lives outside `~/.pxplus-claude`, so a new install keeps it. Both files are read when the server starts; after a change, restart it (Claude Code: `/mcp`, reconnect). `pxplus_config` shows what is in force, where each value came from, and every problem found in the files.
+
+### Settings
+
+```json
+{
+  "pxplusExecutable": "/usr/local/pvx/pxplus",
+  "profile": "interactive",
+  "dict": {
+    "read": true,
+    "apply": true,
+    "autoFolders": ["~/work/pipeline"],
+    "log": "~/pxplus-dict-changes.log"
+  },
+  "run": {
+    "enabled": false,
+    "maxSeconds": 60
+  },
+  "disable": ["pxplus_compile"],
+  "profiles": {
+    "unattended": { "dict": { "apply": false } }
+  }
+}
+```
+
+| Setting | Default | Meaning | In the project file |
+|---|---|---|---|
+| `pxplusExecutable` | `PXPLUS_EXECUTABLE_PATH` | the PxPlus executable | not allowed |
+| `dict.read` | `true` | offer `pxplus_dict_read`, `_check`, `_embedded`, `pxplus_read_records` | only `false` |
+| `dict.apply` | `--enable-dict-apply` | offer `pxplus_dict_apply` (it still asks the person) | only `false` |
+| `dict.autoFolders` | `PXPLUS_DICT_AUTO` | folders where a change needs no person (added to `PXPLUS_DICT_AUTO`); relative to the file's folder | only folders inside these |
+| `dict.log` | `PXPLUS_DICT_LOG` | log of every dictionary change | not allowed |
+| `run.enabled` | `--enable-pxplus-run` | offer `pxplus_run` | only `false` |
+| `run.maxSeconds` | `120` | longest run (1-120) | only lower |
+| `disable` | `[]` | names of tools not to offer (not `pxplus_config`) | adds to the list |
+
+A value in the installation file wins over the start flag or environment variable it replaces; the flags and variables keep working as before.
+
+### Profiles
+
+`interactive` (a person works with the AI) or `unattended` (a pipeline, a bot, `claude -p`). Choose it with `--profile unattended` when starting the server, or `profile` in the installation file; default `interactive`. A `profiles` block in either file applies on top for that profile and may only close. Independent of the profile, `pxplus_dict_apply` still asks a person for each change outside `dict.autoFolders`.
+
+### Mistakes in a file
+
+The server always starts. A file that is not valid JSON, a setting it does not know or a wrong value is reported (stderr and `pxplus_config`), and the safe side is taken: the settings of that section in that file are not used, and `dict.apply` and `run.enabled` are off while their section has an error. Reading stays possible.
+
+`npm run check-settings` checks these rules (no PxPlus needed; it uses only temporary folders).
 
 ## Testing
 
