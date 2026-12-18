@@ -12,7 +12,7 @@ Collection of assets that bring PxPlus expertise into Claude Code. The repositor
   - debugging: `pxplus_dbg` (Windows, off by default): Claude starts your program halted, steps through it, shows variables, stack and open files, and lets it run to its end; see [getting started](mcp-server/README.md#getting-started)
   - settings: `pxplus_config` shows what the server may do and why
 
-  See [mcp-server/README.md](mcp-server/README.md) for each tool. What the server may do is set per installation and per project in `pxplus-mcp.json` / `.pxplus-mcp.json`; the person who installs it decides, see [settings](mcp-server/README.md#what-the-server-may-do-settings).
+  **How to use each part: the [guides](mcp-server/guides/README.md)** (what it is for, how to turn it on, what to ask Claude). Every option: [mcp-server/README.md](mcp-server/README.md). What the server may do is set per installation and per project in `pxplus-mcp.json` / `.pxplus-mcp.json`; the person who installs it decides, see [settings](mcp-server/guides/settings.md).
 - The PxPlus manual as searchable documentation (`docs/`, from https://manual.pvxplus.com), up to **PxPlus 2026 (23.00)**, including PxPlus 2025 Update 1 (22.10). `pxplus_control_properties` uses its version notes to say whether a PxPlus version has a property (for example `CornerRadius$` and `FocusRect`: 23.00, not 22.00). `mcp-server/scripts/fetchDocs.py` brings it up to date for a new version (see [mcp-server/README.md](mcp-server/README.md#updating-the-documentation))
 - Project documentation (`instructions-and-rules.md`, `CLAUDE.md`) that stays up to date with each release
 
@@ -84,5 +84,5 @@ The model cannot set these; they come from the configuration that starts the ser
 
 ### Windows
 
-The data dictionary tools start PxPlus with a helper program and read its answer from a file, so a windowed PxPlus works too. On Windows they start it with `-HD`, so no PxPlus window appears. This has been tested on macOS; on Windows it is still to be tried (`pxplus_syntax_check` and `pxplus_dict_check` on a test folder).
+The data dictionary tools start PxPlus with a helper program and read its answer from a file, so a windowed PxPlus works too. On Windows they start it with `-HD`, so no PxPlus window appears. This has been tested on macOS and Windows.
 
