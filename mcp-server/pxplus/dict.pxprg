@@ -13,6 +13,13 @@
 !   SETUP    <program>                      (optional: CALLed first, e.g. globals)
 !   SCRATCH  <empty folder>                 (a dry run of create_dictionary checks
 !                                            the next steps against a new one there)
+!   DBCOPY   <folder>                       (a copy of the providex.* files of DIR:
+!                                            the dictionary is opened there, so a
+!                                            read or dry run never writes DIR; in a
+!                                            dry run the dictionary steps are made
+!                                            for real on the copy, the file steps
+!                                            are only checked. CWDIR stays DIR, so
+!                                            relative physical files are the real ones)
 !   <op>     <table> <target> [NAME=value ...]
 ! The ops are those of pxplus_dict_apply plus read_tables, read_table and
 ! read_embedded and read_records. All changes go through the *dict objects, as in Data
@@ -26,7 +33,7 @@
 SETERR ERRH
 oc=0
 MARK$="@@DICT@@",TB$=$09$,FS$=$01$
-scratch$="",ddir$="",dryrun=0,confirm=0,halted=0,stepno=0,db=0
+scratch$="",ddir$="",dbdir$="",dictcopy=0,dryrun=0,confirm=0,halted=0,stepno=0,db=0
 planned$=SEP,plannedpf$=SEP
 DIM f$[1:60]
 OPEN INPUT (1)ARG(1)
@@ -86,6 +93,9 @@ CALL tname$
 BREAK
 CASE "scratch"
 scratch$=tname$
+BREAK
+CASE "dbcopy"
+dbdir$=tname$,dictcopy=1
 BREAK
 DEFAULT
 stepno++
@@ -239,6 +249,12 @@ END SWITCH
 RETURN
 !
 OPEN_DB:
+! A copy must be another folder: a dry run writes into it
+IF dictcopy AND UCS(dbdir$)=UCS(ddir$) THEN {
+note$="DBCOPY is the dictionary folder itself; refused"
+GOSUB FAIL
+RETURN
+}
 GOSUB DDF_THERE
 IF NOT(ok) THEN {
 note$="no providex.ddf in "+ddir$+" (create_dictionary makes one)"
@@ -246,7 +262,8 @@ GOSUB FAIL
 RETURN
 }
 db=NEW("*dict/database")
-IF db'SetDataBase(ddir$)=0 THEN {
+! The copy when there is one (TBL: dbdir$="" -> ddir$, else dbdir$)
+IF db'SetDataBase(TBL(dbdir$="",dbdir$,ddir$))=0 THEN {
 note$="cannot use the dictionary in "+ddir$
 GOSUB FAIL
 }
@@ -275,6 +292,8 @@ note$="cannot make a dictionary to check against in "+scratch$
 GOSUB FAIL
 RETURN
 }
+! A throw-away dictionary: the next dictionary steps are made in it
+dictcopy=1
 }
 note$="create providex.ddf and providex.dde in "+ddir$
 GOSUB OK
@@ -282,15 +301,17 @@ RETURN
 !
 DDF_THERE:
 ok=0
-OPEN INPUT (9,ERR=*NEXT)ddir$+"/providex.ddf"; ok=1
+OPEN INPUT (9,ERR=*NEXT)TBL(dbdir$="",dbdir$,ddir$)+"/providex.ddf"; ok=1
 IF ok \
 THEN CLOSE (9)
 RETURN
 !
 ! --- Is it there? (the dictionary, plus what this request adds in a dry run) ---
+! planned$ counts only when the dictionary steps are not really made (a dry run
+! without a copy); otherwise the dictionary itself knows
 TABLE_THERE:
 GOSUB IN_DB
-there=indb OR POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0
+there=indb OR (dryrun AND NOT(dictcopy) AND POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0)
 RETURN
 !
 ! Is table tname$ in the dictionary itself (not only planned in a dry run)?
@@ -307,14 +328,14 @@ GOSUB FAIL
 RETURN
 !
 COLUMN_THERE:
-there=(POS(SEP+"C:"+UCS(tname$+"."+col$)+SEP=planned$)>0)
+there=(dryrun AND NOT(dictcopy) AND POS(SEP+"C:"+UCS(tname$+"."+col$)+SEP=planned$)>0)
 GOSUB IN_DB
 IF NOT(there) AND indb \
 THEN there=(POS(SEP+UCS(col$)+SEP=SEP+UCS(db'GetColumnList$(tname$,SEP))+SEP)>0)
 RETURN
 !
 INDEX_THERE:
-there=(POS(SEP+"I:"+UCS(tname$+"."+idx$)+SEP=planned$)>0)
+there=(dryrun AND NOT(dictcopy) AND POS(SEP+"I:"+UCS(tname$+"."+idx$)+SEP=planned$)>0)
 GOSUB IN_DB
 IF NOT(there) AND indb \
 THEN there=(POS(SEP+UCS(idx$)+SEP=SEP+UCS(db'GetIndexList$(tname$,SEP))+SEP)>0)
@@ -375,7 +396,7 @@ RETURN
 t=NEW("*dict/tblinfo")
 t'Name$=tname$
 GOSUB SET_TABLE
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'AddTable(t)=0 THEN {
 note$="AddTable "+tname$+" failed"
 GOSUB FAIL
@@ -395,14 +416,14 @@ IF halted \
 THEN RETURN
 ! In a dry run a table added in this request is not in the dictionary yet; in
 ! a real run it is, and the update must be made
-IF dryrun AND POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0 THEN {
+IF dryrun AND NOT(dictcopy) AND POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0 THEN {
 note$="update table "+tname$+" (added in this request)"
 GOSUB OK
 RETURN
 }
 t=db'GetTableInfo(tname$)
 GOSUB SET_TABLE
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'UpdateTable(t)=0 THEN {
 note$="UpdateTable "+tname$+" failed"
 GOSUB FAIL
@@ -432,7 +453,7 @@ note$="table "+pv$+" already exists"
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'RenameTable(tname$,pv$)=0 THEN {
 note$="RenameTable "+tname$+" failed"
 GOSUB FAIL
@@ -448,7 +469,7 @@ DROP_TABLE:
 GOSUB NEED_TABLE
 IF halted \
 THEN RETURN
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'DropTable(tname$)=0 THEN {
 note$="DropTable "+tname$+" failed"
 GOSUB FAIL
@@ -520,9 +541,12 @@ c=NEW("*dict/colinfo")
 c'InitValues()
 c'Name$=col$,c'Type$="S",c'InternalFormat$="D"
 GOSUB SET_COLUMN
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'AddColumn(tname$,c)=0 THEN {
 note$="AddColumn "+col$+" failed"
+! Reserved Words: Data Dictionary element names starting with FN are not accepted
+IF UCS(col$(1,2))="FN" \
+THEN note$=note$+": a column name cannot start with FN (reserved for functions)"
 GOSUB FAIL
 RETURN
 }
@@ -544,7 +568,7 @@ note$="no column "+col$+" in "+tname$
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 c=db'GetColumnInfo(tname$,col$)
 GOSUB SET_COLUMN
 IF db'UpdateColumn(tname$,c)=0 THEN {
@@ -583,7 +607,7 @@ note$="column "+pv$+" already exists in "+tname$
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'RenameColumn(tname$,col$,pv$)=0 THEN {
 note$="RenameColumn "+col$+" failed"
 GOSUB FAIL
@@ -605,7 +629,7 @@ note$="no column "+col$+" in "+tname$
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'DropColumn(tname$,col$)=0 THEN {
 note$="DropColumn "+col$+" failed"
 GOSUB FAIL
@@ -705,7 +729,7 @@ i'Name$=idx$
 GOSUB SET_INDEX
 IF halted \
 THEN RETURN
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'AddIndex(tname$,i)=0 THEN {
 note$="AddIndex "+idx$+" failed"+TBL(db'GetIndexCount(tname$)=0 AND i'IsUnique=0,"",": the first index (the primary key) must be unique")
 GOSUB FAIL
@@ -730,12 +754,12 @@ GOSUB FAIL
 RETURN
 }
 i=NEW("*dict/idxinfo")
-IF NOT(dryrun) \
+IF NOT(dryrun) OR dictcopy \
 THEN i=db'GetIndexInfo(tname$,idx$)
 GOSUB SET_INDEX
 IF halted \
 THEN RETURN
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'UpdateIndex(tname$,i)=0 THEN {
 note$="UpdateIndex "+idx$+" failed"
 GOSUB FAIL
@@ -764,7 +788,7 @@ note$="rename_index needs newName"
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'RenameIndex(tname$,idx$,pv$)=0 THEN {
 note$="RenameIndex "+idx$+" failed"
 GOSUB FAIL
@@ -786,7 +810,7 @@ note$="no index "+idx$+" in "+tname$
 GOSUB FAIL
 RETURN
 }
-IF NOT(dryrun) THEN {
+IF NOT(dryrun) OR dictcopy THEN {
 IF db'DropIndex(tname$,idx$)=0 THEN {
 note$="DropIndex "+idx$+" failed"
 GOSUB FAIL
@@ -945,8 +969,9 @@ THEN nfile=1+LEN(fiol$)-LEN(SUB(fiol$,",",""))
 diol$=db'GetIOList$(tname$)
 IF diol$<>"" \
 THEN ndict=1+LEN(diol$)-LEN(SUB(diol$,",",""))
-! In a dry run the columns this request adds are not in the dictionary yet
-IF dryrun THEN {
+! In a dry run without a copy the columns this request adds are not in the
+! dictionary yet
+IF dryrun AND NOT(dictcopy) THEN {
 pc$=SEP+"C:"+UCS(tname$)+"."
 ndict=ndict+(LEN(planned$)-LEN(SUB(planned$,pc$,"")))/LEN(pc$)
 }

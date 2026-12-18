@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join, dirname } from 'path';
+import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import stripAnsi from 'strip-ansi';
 import { config } from './config.js';
@@ -11,6 +11,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // The PxPlus side: mcp-server/pxplus/dict.pxprg (from dist/utils/)
 const HELPER = join(__dirname, '..', '..', 'pxplus', 'dict.pxprg');
 const MARK = '@@DICT@@';
+
+/** Steps that only read: they run on a copy of the dictionary */
+const READ_OPS = ['read_tables', 'read_table', 'read_embedded', 'read_records', 'check_tables'];
 
 export const DEFAULT_DICT_TIMEOUT = 60;
 export const MAX_DICT_TIMEOUT = 600;
@@ -75,6 +78,18 @@ export async function runDict(steps: DictStep[], options: DictOptions): Promise<
 
   const work = await mkdtemp(join(tmpdir(), 'pxplus-dict-'));
   try {
+    // A read or a dry run works on a copy of the dictionary: opening it (SetDataBase) rewrites an older-format
+    // providex.ddf/.dde, and a dry run makes its dictionary steps for real, so that it finds what the change would
+    if (options.dir && (options.dryRun || steps.every(step => READ_OPS.includes(step.op)))) {
+      const dictionary = resolve(options.dir);
+      const files = (await readdir(dictionary).catch(() => [] as string[])).filter(name => /^providex\./i.test(name));
+      if (files.some(name => name.toLowerCase() === 'providex.ddf')) {
+        const copy = join(work, 'dictionary');
+        await mkdir(copy);
+        for (const name of files) await copyFile(join(dictionary, name), join(copy, name));
+        lines.splice(1, 0, ['DBCOPY', field(copy)].join('\t'));
+      }
+    }
     if (options.dryRun) {
       // create_dictionary in a dry run: the next steps are checked against an empty dictionary here
       const scratch = join(work, 'scratch');
