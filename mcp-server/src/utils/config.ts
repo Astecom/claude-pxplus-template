@@ -1,23 +1,16 @@
-import dotenv from 'dotenv';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
-
-// Load .env file from the mcp-server root directory
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const envPath = join(__dirname, '..', '..', '.env');
-
-dotenv.config({ path: envPath });
+import { settings } from './settings.js';
 
 /**
  * Configuration for the MCP server
  */
 export const config = {
   /**
-   * Path to the PxPlus executable
-   * Must be set in .env file as PXPLUS_EXECUTABLE_PATH
+   * Path to the PxPlus executable: PXPLUS_EXECUTABLE_PATH in the .env file, or pxplusExecutable in the
+   * installation file (see settings.ts)
    */
-  pxplusExecutablePath: process.env.PXPLUS_EXECUTABLE_PATH || '',
+  get pxplusExecutablePath(): string {
+    return settings().pxplusExecutable;
+  },
 };
 
 /**
@@ -32,7 +25,8 @@ export function isPxPlusConfigured(): boolean {
  */
 export function getConfigError(): string | null {
   if (!isPxPlusConfigured()) {
-    return 'PxPlus executable path is not configured. Please set PXPLUS_EXECUTABLE_PATH in the .env file.';
+    return 'PxPlus executable path is not configured. Please set PXPLUS_EXECUTABLE_PATH in the .env file ' +
+      '(or pxplusExecutable in the installation file pxplus-mcp.json).';
   }
   return null;
 }

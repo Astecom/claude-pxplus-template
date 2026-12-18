@@ -1,6 +1,10 @@
 import { ToolHandler, ToolResponse } from '../types.js';
 import { runProgram, DEFAULT_TIMEOUT, MAX_TIMEOUT } from '../utils/pxplusRun.js';
 import { isPxPlusConfigured, getConfigError } from '../utils/config.js';
+import { settings } from '../utils/settings.js';
+
+/** The longest run: run.maxSeconds of the settings, never more than the server's own limit */
+const maxSeconds = () => Math.min(settings().run.maxSeconds, MAX_TIMEOUT);
 
 /**
  * PxPlus Run Tool
@@ -31,7 +35,7 @@ export const runTool: ToolHandler = {
       },
       timeoutSeconds: {
         type: 'number',
-        description: `Stop the run after this many seconds (default ${DEFAULT_TIMEOUT}, at most ${MAX_TIMEOUT})`
+        description: `Stop the run after this many seconds (default ${Math.min(DEFAULT_TIMEOUT, maxSeconds())}, at most ${maxSeconds()})`
       }
     },
     required: []
@@ -56,7 +60,7 @@ export const runTool: ToolHandler = {
       }
 
       const result = await runProgram(filePath, filePath ? undefined : code, (args.args || []).map(String),
-                                      args.timeoutSeconds || DEFAULT_TIMEOUT);
+                                      Math.min(args.timeoutSeconds || DEFAULT_TIMEOUT, maxSeconds()));
 
       if (result.errorMessage) {
         return {

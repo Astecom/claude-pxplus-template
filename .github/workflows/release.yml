@@ -32,6 +32,10 @@ jobs:
         working-directory: mcp-server
         run: npm run build
 
+      - name: Check settings rules
+        working-directory: mcp-server
+        run: npm run check-settings
+
       - name: Create release package
         run: |
           # Create temporary directory for packaging

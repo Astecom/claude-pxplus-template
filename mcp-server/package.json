@@ -11,7 +11,8 @@
     "dev": "tsc && node dist/index.js",
     "build-docs-index": "node scripts/buildDocsIndex.js",
     "check-docs-search": "node scripts/checkDocsSearch.js",
-    "check-dict": "node scripts/checkDict.js"
+    "check-dict": "node scripts/checkDict.js",
+    "check-settings": "node scripts/checkSettings.js"
   },
   "keywords": [
     "mcp",
