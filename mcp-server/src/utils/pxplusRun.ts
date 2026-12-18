@@ -1,11 +1,12 @@
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'fs';
-import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
+import { copyFile, mkdtemp, rm, writeFile } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
 import { dirname, join, resolve, sep } from 'path';
 import stripAnsi from 'strip-ansi';
 import { config } from './config.js';
+import { summariseTrace, TraceOptions, TraceSummary } from './pxplusTrace.js';
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 const OUTPUT_MARK = '@@PXPLUS_RUN@@';
@@ -22,17 +23,53 @@ export const MAX_TIMEOUT = 120;
  * 'XT'=0 keeps PxPlus from exiting silently on an error that gets past the handler (a program that sets 'NE'):
  * it then prints the error and the program and line itself.
  */
-const RUNNER = [
-  "SET_PARAM 'XT'=0",
-  'SETERR PXPLUS_RUN_ERR',
-  'CALL ENV("PXPLUS_RUN_PROGRAM")',
-  `PRINT "${OUTPUT_MARK}OK"`,
-  'QUIT',
-  'PXPLUS_RUN_ERR:',
-  `PRINT "${OUTPUT_MARK}ERR|",STR(ERR),"|",STR(TCB(30)),"|",MSG(ERR)`,
-  'QUIT',
-  ''
-].join('\n');
+export interface RunTrace {
+  /** Also trace the PxPlus library (*obj, NOMADS, ...); default false: '+-' leaves it out */
+  systemLibrary?: boolean;
+  /** 'IT': a line with each IF condition and its result */
+  ifConditions?: boolean;
+  /** 'TT' 1: a time on each line */
+  time?: boolean;
+  /** 'TT' 8: the stack depth on each line (1 = the runner, 2 = the program, ...) */
+  depth?: boolean;
+  /** Stop the run when the trace file passes this many bytes */
+  maxBytes: number;
+}
+
+/**
+ * With a trace the runner opens the trace file on a GLOBAL channel (a BEGIN in the program does not close it), sets
+ * the trace parameters as literals (the program's -arg values reach it unchanged) and only then CALLs the program.
+ * 'TT' 2 is always on: every line carries the program path and one line is one statement (no wrapping).
+ * The PRINT after the CALL is itself traced: missing in a run that reported back means the program ended the trace.
+ */
+export function runnerCode(trace?: RunTrace): string {
+  const tt = 2 + (trace?.time ? 1 : 0) + (trace?.depth ? 8 : 0);
+  return [
+    "SET_PARAM 'XT'=0",
+    'SETERR PXPLUS_RUN_ERR',
+    ...(trace ? [
+      'PXPLUS_TRACE_CH=GFN',
+      'SERIAL ENV("PXPLUS_RUN_TRACE"),ERR=PXPLUS_TRACE_ERR',
+      'OPEN LOCK (PXPLUS_TRACE_CH,ERR=PXPLUS_TRACE_ERR)ENV("PXPLUS_RUN_TRACE")',
+      `SET_PARAM 'TT'=${tt}`,
+      ...(trace.systemLibrary ? [] : ["SET_PARAM '+-'"]),
+      ...(trace.ifConditions ? ["SET_PARAM 'IT'"] : []),
+      'SETTRACE (PXPLUS_TRACE_CH)'
+    ] : []),
+    'CALL ENV("PXPLUS_RUN_PROGRAM")',
+    `PRINT "${OUTPUT_MARK}OK"`,
+    'QUIT',
+    'PXPLUS_RUN_ERR:',
+    `PRINT "${OUTPUT_MARK}ERR|",STR(ERR),"|",STR(TCB(30)),"|",MSG(ERR)`,
+    'QUIT',
+    ...(trace ? [
+      'PXPLUS_TRACE_ERR:',
+      `PRINT "${OUTPUT_MARK}TRACE|",STR(ERR),"|",MSG(ERR)`,
+      'QUIT'
+    ] : []),
+    ''
+  ].join('\n');
+}
 
 /**
  * Result of running a program
@@ -43,6 +80,36 @@ export interface RunResult {
   error?: { number: number; line: number; message: string };
   warning?: string;
   errorMessage?: string;
+  trace?: RunTraceResult;
+}
+
+export type RunTraceResult = Omit<TraceSummary, 'lastLine'> & {
+  /** Set when the program ended the trace itself: lastStatement is then where the trace ends, not where it stopped */
+  incomplete?: string;
+  keptAs?: string;
+};
+
+/**
+ * The summary of a run's trace. The runner's own lines are left out; the program given as code is called "(code)".
+ * A run that reported back ends its trace with the runner's PRINT after the CALL; when that line is missing, the
+ * program ended the trace itself (ENDTRACE, BEGIN *, a SETTRACE of its own, a CLOSE of the channel).
+ */
+async function traceOf(traceFile: string, runner: string, programPath: string, workspace: string,
+                       result: Pick<RunResult, 'success'>, options: TraceOptions): Promise<RunTraceResult> {
+  const rename: Record<string, string> = {};
+  if (dirname(programPath) === dirname(runner)) rename[programPath] = '(code)';
+  const { lastLine, ...summary } = await summariseTrace(traceFile, {
+    tailLines: options.tailLines, filter: options.filter, hide: [runner], rename, base: workspace
+  });
+  // The runner's PRINT after the CALL, or the QUIT after it
+  const reachedEnd = lastLine?.program === runner && (lastLine.text.includes(OUTPUT_MARK) || lastLine.text.trim() === 'QUIT');
+  return {
+    ...summary,
+    ...(result.success && !reachedEnd ? {
+      incomplete: 'The program ended the trace itself (ENDTRACE, BEGIN *, a SETTRACE of its own or a CLOSE of the trace channel): ' +
+        'lastStatement is where the trace ends, not where the program stopped.'
+    } : {})
+  };
 }
 
 /**
@@ -126,6 +193,10 @@ export function parseRunOutput(stdout: string): Pick<RunResult, 'success' | 'out
   if (kind.trim() === 'OK') {
     return { success: true, output };
   }
+  if (kind.trim() === 'TRACE') {
+    // The runner could not open the trace file; the program did not run
+    return { success: false, output, error: { number: parseInt(number, 10) || 0, line: 0, message: `The trace file could not be opened, the program did not run: ${line}` } };
+  }
   const errorNumber = parseInt(number, 10) || 0;
   return {
     success: false,
@@ -161,7 +232,7 @@ export function programInWorkspace(workspace: string, filePath: string): { path?
  * @param timeoutSeconds Seconds before the run is stopped
  */
 export async function runProgram(program: string | undefined, code: string | undefined, args: string[],
-                                 timeoutSeconds: number): Promise<RunResult> {
+                                 timeoutSeconds: number, traceOptions?: RunTrace & TraceOptions & { keepAs?: string }): Promise<RunResult> {
   if (process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC)) {
     return {
       success: false,
@@ -198,7 +269,8 @@ export async function runProgram(program: string | undefined, code: string | und
     }
     const runner = join(runDir, 'runner.txt');
     const profile = join(runDir, 'sandbox.sb');
-    await writeFile(runner, RUNNER);
+    const traceFile = traceOptions ? join(runDir, 'run.trc') : undefined;
+    await writeFile(runner, runnerCode(traceOptions));
     await writeFile(profile, sandboxProfile(pxplus, workspace, runDir));
 
     const activation = activationFile(dirname(pxplus));
@@ -211,19 +283,46 @@ export async function runProgram(program: string | undefined, code: string | und
       TEMP: runDir,  // PxPlus puts its work files (WRK...) here
       TERM: 'dumb',
       LANG: process.env.LANG || 'en_US.UTF-8',
-      PXPLUS_RUN_PROGRAM: programPath
+      PXPLUS_RUN_PROGRAM: programPath,
+      ...(traceFile ? { PXPLUS_RUN_TRACE: traceFile } : {})
     };
     const commandArgs = ['-f', profile, pxplus, runner, ...(args.length ? ['-arg', ...args] : [])];
 
+    let traceTooBig = false;
     const { stdout, timedOut } = await new Promise<{ stdout: string; timedOut: boolean }>((done) => {
+      let watch: NodeJS.Timeout | undefined;
       const child = execFile(SANDBOX_EXEC, commandArgs, {
         cwd: workspace, env, encoding: 'utf8', timeout: timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024
-      }, (error, out) => done({ stdout: String(out || ''), timedOut: Boolean(error && (error as any).killed) }));
+      }, (error, out) => {
+        if (watch) clearInterval(watch);
+        done({ stdout: String(out || ''), timedOut: Boolean(error && (error as any).killed) && !traceTooBig });
+      });
       child.stdin?.end();  // no keyboard: INPUT gets an end of file instead of waiting
+      // A trace grows fast (megabytes a second): stop this run, and only this one, when it passes the limit
+      if (traceFile && traceOptions) {
+        watch = setInterval(() => {
+          let size = 0;
+          try { size = statSync(traceFile).size; } catch { /* not there yet */ }
+          if (size > traceOptions.maxBytes && !traceTooBig) {
+            traceTooBig = true;
+            child.kill('SIGKILL');
+          }
+        }, 50);
+      }
     });
 
     const result: RunResult = parseRunOutput(stdout);
-    if (timedOut) {
+    if (traceFile && traceOptions && existsSync(traceFile)) {
+      result.trace = await traceOf(traceFile, runner, programPath, workspace, result, traceOptions);
+      if (traceOptions.keepAs) {
+        await copyFile(traceFile, traceOptions.keepAs, constants.COPYFILE_EXCL);
+        result.trace.keptAs = traceOptions.keepAs;
+      }
+    }
+    if (traceTooBig) {
+      result.success = false;
+      result.errorMessage = `The trace passed ${Math.round(traceOptions!.maxBytes / 1e6)} MB, so the run was stopped. Trace a smaller part (a shorter run, or SETTRACE/ENDTRACE around the part in the program) or raise maxTraceMegabytes.`;
+    } else if (timedOut) {
       result.success = false;
       result.errorMessage = `The program did not finish within ${timeout} seconds (an endless loop, or waiting for something?).`;
     } else if (!result.success && !result.error) {
