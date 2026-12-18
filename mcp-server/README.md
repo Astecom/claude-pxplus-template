@@ -135,7 +135,43 @@ How the trace is made:
 
 ## pxplus_dbg (off by default, Windows)
 
-`pxplus_dbg` debugs a PxPlus program on the same machine with the `TSK(*...)` calls the DBG console command uses (`*cmd/system/dbg`).
+`pxplus_dbg` lets Claude debug a PxPlus program for you: start it, walk through it statement by statement, look at variables, the stack and the open files, and let it run to its end. It uses the same `TSK(*...)` calls as the DBG console command (`*cmd/system/dbg`), but without a window: every answer is text.
+
+### Getting started
+
+1. **Turn it on** in the installation file, `%APPDATA%\pxplus-mcp\pxplus-mcp.json` (create it if it does not exist):
+
+   ```json
+   {
+     "dbg": { "enabled": true, "start": true }
+   }
+   ```
+
+   `enabled` offers the tool, `start` lets it start a program. Add `"attach": true` only if you also want it to look at programs that are already running (read [why that is risky](#a-process-the-server-did-not-start-setting-dbgattach) first).
+2. **Restart the server**: in Claude Code, `/mcp` and reconnect `pxplus`. `pxplus_config` shows whether the settings were picked up.
+3. **Ask Claude in your own words**, from the project folder the program is in. For example:
+   - *"Debug `src/ordverw.pxprg` with argument 1000: stop at the start, step to the first READ and show me `KLANT$` and the stack."*
+   - *"Step through the GOSUB CALC_TOTAL and tell me where `TOTAAL` goes wrong."*
+   - *"Show the 10 statements around where it is now, then let it run to the end and tell me how it ended."*
+
+What happens underneath, in one session (the answers are shortened):
+
+| Claude calls | The answer |
+|---|---|
+| `{ "op": "start", "program": "src/ordverw.pxprg", "arguments": ["1000"] }` | `session: "dbg1"`, halted at statement 1 of `ordverw.pxprg` |
+| `{ "op": "step", "session": "dbg1", "count": 5 }` | `steps: 5`, now at statement 12 |
+| `{ "op": "print", "session": "dbg1", "variable": "KLANT$" }` | `value: "Jansen BV"` |
+| `{ "op": "list", "session": "dbg1" }` | statements 7 to 17 |
+| `{ "op": "out", "session": "dbg1" }` | back after the GOSUB, at statement 31 |
+| `{ "op": "go", "session": "dbg1" }` | `ended: "the program ended normally"` (or the error number, line and message) |
+
+Good to know:
+
+- The program must be in the project folder (the folder Claude Code runs in). It runs as you, outside any sandbox, without a window: a program that waits for keyboard input or a screen will not get it.
+- One program at a time. `end` stops it; a session nobody uses for 10 minutes stops by itself.
+- `print` takes one plain variable (`X$`, `%G$`, `REC.FIELD$`, `A[3]`), of the program it is in at that moment: a CALLed program has its own variables.
+- There are no breakpoints: you get somewhere with `step` (up to 50 statements at a time) and `out`.
+- Windows only.
 
 **Why it works this way (measured on Windows, PxPlus 2026).** A TSK request that a process serves while it *runs* can destroy the value of a multi-line function that is being returned: the program then gets Error #26, or carries on with a wrong value. A program that did nothing but call a `DEF FN` in a loop was hit in 5 of 5 runs after only 1 to 6 looks (connect, `where`, disconnect), and in 0 of 3 runs (32 million calls) without looking. A halt right after a function's `RETURN` does the same. So `pxplus_dbg` debugs a program **it starts itself**, and only ever asks something of it while it stands still.
 
@@ -207,6 +243,11 @@ The installation file lives outside `~/.pxplus-claude`, so a new install keeps i
   "run": {
     "enabled": false,
     "maxSeconds": 60
+  },
+  "dbg": {
+    "enabled": true,
+    "start": true,
+    "attach": false
   },
   "disable": ["pxplus_compile"],
   "profiles": {
