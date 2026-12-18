@@ -107,6 +107,32 @@ node /absolute/path/to/mcp-server/dist/index.js --enable-pxplus-run
 
 macOS only; Claude Code runs PxPlus itself, as the instructions describe. `run.enabled` in the installation file does the same as the flag (see below).
 
+### Tracing a run
+
+With `trace` (`{}` for the defaults) the run is traced with `SETTRACE`, and the answer gets a `trace` with:
+
+- `lastStatement`: the last statement of the program and of what it CALLed, which shows where it stopped. This also works when the program QUITs or runs into the time limit, because the trace file is written line by line.
+- `perProgram`: the number of statements traced per program.
+- `tail`: the last lines of the trace.
+- `lines` and `bytes`.
+- `incomplete`: set when the program ended the trace itself (`ENDTRACE`, `BEGIN *`, a `SETTRACE` of its own, or a `CLOSE` of the channel). `lastStatement` is then where the trace ends, not where the program stopped.
+
+How the trace is made:
+
+- The runner opens the trace file on a global channel, so a `BEGIN` in the program does not end it.
+- `'TT'` 2 is always on: every line carries its program path, and one line is one statement.
+- The options:
+  - `time`: `'TT'` 1;
+  - `depth`: `'TT'` 8;
+  - `ifConditions`: `'IT'`;
+  - `systemLibrary`: without it, `'+-'` leaves the PxPlus library out.
+- Lines of a password-protected program are counted, but they show no statement text.
+- A trace shows statements, not values.
+- The trace lives in the run's temporary folder and is removed afterwards. `keepTrace` keeps it as a new file in the project folder; an existing file is never overwritten.
+- A trace grows by megabytes a second. When it passes `maxTraceMegabytes` (default 20, at most 200), the run is stopped and the answer says so. It may overshoot the limit by a few MB.
+
+`pxplus_trace_read` summarises a trace file in the project folder: the one from `keepTrace`, or one a program or test made itself. It gives the same summary, plus `search`. It only reads, works on every system and is always offered; `disable` can turn it off.
+
 ## What the server may do: settings
 
 The server is used by many people at many sites. It starts with only safe defaults turned on, and **whoever installs and configures it decides what more it may do at their site, and is responsible for that.** Without any settings file it behaves as described above.

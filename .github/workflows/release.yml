@@ -36,6 +36,10 @@ jobs:
         working-directory: mcp-server
         run: npm run check-settings
 
+      - name: Check trace reading
+        working-directory: mcp-server
+        run: npm run check-trace
+
       - name: Create release package
         run: |
           # Create temporary directory for packaging
