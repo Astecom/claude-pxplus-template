@@ -9,7 +9,8 @@
  */
 
 import { execFileSync } from 'child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync, readdirSync } from 'fs';
+import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { config } from '../dist/utils/config.js';
@@ -74,6 +75,30 @@ try {
   const clear = await apply([{ op: 'update_column', table: 'Klant', column: 'Naam', set: { description: '' } }], { dryRun: true });
   check(!clear.success && /would not clear it/.test(clear.error), 'an empty value in an update is refused, not silently ignored');
 
+  // A dry run makes its dictionary steps on a copy: it finds what the change would, and the real dictionary stays as it is
+  const dictBytes = () => ['providex.ddf', 'providex.dde'].map(name => {
+    const file = join(dir, name);
+    return existsSync(file) ? createHash('sha256').update(readFileSync(file)).digest('hex') + statSync(file).mtimeMs : '-';
+  }).join(' ') + ' | ' + readdirSync(dir).sort().join(',');
+  const bytesBefore = dictBytes();
+  const renameThenUse = await apply([
+    { op: 'rename_column', table: 'Klant', column: 'Naam', newName: 'Naam9' },
+    { op: 'update_column', table: 'Klant', column: 'Naam9', set: { length: 35 } },
+    { op: 'rename_table', table: 'Klant', newName: 'Klant9' },
+    { op: 'add_column', table: 'Klant9', column: { name: 'X9', type: 'S', length: 2 } }
+  ], { dryRun: true });
+  check(renameThenUse.success, `a dry run can use a name an earlier step of the same plan gave (${renameThenUse.error || 'ok'})`);
+  const fnName = await apply([{ op: 'add_column', table: 'Klant', column: { name: 'FNPROBE', type: 'S', length: 2 } }], { dryRun: true });
+  check(!fnName.success && /cannot start with FN/.test(fnName.error), `a dry run refuses what the change would refuse, with the reason (FN name: ${fnName.error || 'accepted'})`);
+  const loseInPlan = await apply([{ op: 'drop_column', table: 'Klant', column: 'Saldo' }, { op: 'adjust_file', table: 'Klant' }], { dryRun: true });
+  check(!loseInPlan.success && /lose the data of SALDO/.test(loseInPlan.error), `a dry run already sees that adjust_file would lose data (${loseInPlan.error || 'accepted'})`);
+  await dictReadTool.handler({ dir });
+  await dictReadTool.handler({ dir, table: 'Klant' });
+  await dictCheckTool.handler({ dir });
+  check(dictBytes() === bytesBefore, 'dry runs and reads leave providex.ddf and providex.dde untouched (bytes and time) and add or remove no file in the folder');
+  const stillKlant = (await dictReadTool.handler({ dir, table: 'Klant' })).data?.columns?.map(c => c.name).join(',');
+  check(stillKlant === 'Nummer,Naam,Saldo', `after the dry runs the table is as it was (${stillKlant})`);
+
   // A person decides when the folder is not allowed
   delete process.env.PXPLUS_DICT_AUTO;
   const plaatsOps = [
@@ -112,7 +137,12 @@ try {
     { op: 'adjust_file', table: 'Klant' }
   ]);
   check(!renamed.success && /lose the data of NAAM\$/.test(renamed.error), `adjust_file refuses to lose the data of a renamed column (${renamed.error})`);
-  const loaded = await apply([{ op: 'load_definition', table: 'Klant' }]);
+  const notHalf = (await dictReadTool.handler({ dir, table: 'Klant' })).data?.columns?.map(c => c.name).join(',');
+  check(notHalf === 'Nummer,Naam,Saldo,Plaats', `the plan refused it before anything changed: no half-done rename (${notHalf})`);
+  const loaded = await apply([
+    { op: 'rename_column', table: 'Klant', column: 'Naam', newName: 'Naam2' },
+    { op: 'load_definition', table: 'Klant' }
+  ]);
   check(loaded.success, `load_definition writes the rename into the file (${loaded.error || loaded.data.steps[0]})`);
 
   const changed = await apply([
@@ -126,8 +156,10 @@ try {
     { op: 'adjust_file', table: 'Klant' }
   ]);
   check(!dropped.success && /lose the data of SALDO/.test(dropped.error), 'dropping a column with data needs allowDataLoss');
-  const allowed = await apply([{ op: 'adjust_file', table: 'Klant', allowDataLoss: true }]);
-  check(allowed.success && /without the data of SALDO/.test(allowed.data.steps[0]), `with allowDataLoss it goes on and says so (${allowed.error || allowed.data.steps[0]})`);
+  const saldoStays = (await dictReadTool.handler({ dir, table: 'Klant' })).data?.columns?.some(c => c.name === 'Saldo');
+  check(saldoStays, 'the refused drop is not half done: Saldo is still in the dictionary');
+  const allowed = await apply([{ op: 'drop_column', table: 'Klant', column: 'Saldo' }, { op: 'adjust_file', table: 'Klant', allowDataLoss: true }]);
+  check(allowed.success && allowed.data.steps.some(s => /without the data of SALDO/.test(s)), `with allowDataLoss it goes on and says so (${allowed.error || allowed.data.steps.join('; ')})`);
 
   const def = (await dictReadTool.handler({ dir, table: 'Klant' })).data || {};
   check(def.columns?.map(c => c.name).join(',') === 'Nummer,Naam2,Plaats' && def.file?.sameAsDictionary === true,
