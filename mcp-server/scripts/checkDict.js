@@ -65,6 +65,14 @@ try {
 
   const unknown = await apply([{ op: 'add_column', table: 'Klant', column: { name: 'X', type: 'S', length: 1, colour: 'red' } }]);
   check(!unknown.success && /Unknown column property "colour"/.test(unknown.error), 'an unknown property is refused');
+  const typo = await apply([{ op: 'adjust_file', table: 'Klant', allowDataloss: true }], { dryRun: true });
+  check(!typo.success && /Unknown key "allowDataloss" in adjust_file/.test(typo.error), 'a dry run refuses an unknown key of an operation');
+  const segKey = await apply([{ op: 'add_index', table: 'Klant', index: { name: 'OpAuto', segments: [{ column: 'Nummer', autoIncrement: true }] } }], { dryRun: true });
+  check(!segKey.success && /Unknown key "autoIncrement" in an index segment/.test(segKey.error), 'a dry run refuses an unknown key of an index segment');
+  const noIo = await apply([{ op: 'update_table', table: 'Klant', set: { ioProgram: '' } }], { dryRun: true });
+  check(!noIo.success && /Removing an embedded IO program/.test(noIo.error), 'ioProgram "" is refused with the reason, not silently ignored');
+  const clear = await apply([{ op: 'update_column', table: 'Klant', column: 'Naam', set: { description: '' } }], { dryRun: true });
+  check(!clear.success && /would not clear it/.test(clear.error), 'an empty value in an update is refused, not silently ignored');
 
   // A person decides when the folder is not allowed
   delete process.env.PXPLUS_DICT_AUTO;
@@ -80,6 +88,8 @@ try {
   check(!cancelled.success && /Nobody could agree/.test(cancelled.error) && /3 record/.test(person.asked), 'a cancelled question (headless client) changes nothing; the question names the records');
   const declined = await apply(plaatsOps, {}, person('accept', false));
   check(!declined.success && /did not agree/.test(declined.error), 'a person who does not agree: nothing changes');
+  const noForm = await apply(plaatsOps, {}, { elicit: async () => { throw new Error('form busy'); } });
+  check(!noForm.success && /agreement form could not be shown \(form busy\)/.test(noForm.error), 'a form that cannot be shown is said in plain words');
   const stillThree = (await dictReadTool.handler({ dir, table: 'Klant' })).data?.columns?.length;
   check(stillThree === 3, `after the refusals the table still has 3 columns (${stillThree})`);
   const agreed = await apply(plaatsOps, {}, person('accept', true));
@@ -164,6 +174,14 @@ try {
 
   const primary = await apply([{ op: 'add_table', table: 'Fout', physicalFile: join(dir, 'fout'), columns: [{ name: 'A', type: 'S', length: 2 }], indexes: [{ name: 'OpA', segments: [{ column: 'A' }] }] }]);
   check(!primary.success && /primary key\) must be unique/.test(primary.error), `a non-unique first index is explained (${primary.error})`);
+
+  const addThenUpdate = await apply([
+    { op: 'add_table', table: 'Nieuw', physicalFile: join(dir, 'nieuw'), columns: [{ name: 'A', type: 'S', length: 2 }], indexes: [{ name: 'OpA', unique: true, segments: [{ column: 'A' }] }] },
+    { op: 'update_table', table: 'Nieuw', set: { description: 'Later gezet' } }
+  ]);
+  const nieuw = (await dictReadTool.handler({ dir })).data?.tables?.find(t => t.name === 'Nieuw');
+  check(addThenUpdate.success && nieuw?.description === 'Later gezet',
+    `update_table right after add_table in one change is really made (${addThenUpdate.error || nieuw?.description})`);
 
   const wrong = await apply([{ op: 'drop_column', table: 'Logboek', column: 'Bestaatniet' }]);
   check(!wrong.success && /no column Bestaatniet/.test(wrong.error), 'an unknown column is reported');

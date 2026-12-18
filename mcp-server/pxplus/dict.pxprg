@@ -393,7 +393,9 @@ UPDATE_TABLE:
 GOSUB NEED_TABLE
 IF halted \
 THEN RETURN
-IF POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0 THEN {
+! In a dry run a table added in this request is not in the dictionary yet; in
+! a real run it is, and the update must be made
+IF dryrun AND POS(SEP+"T:"+UCS(tname$)+SEP=planned$)>0 THEN {
 note$="update table "+tname$+" (added in this request)"
 GOSUB OK
 RETURN

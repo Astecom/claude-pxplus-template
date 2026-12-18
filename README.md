@@ -83,5 +83,5 @@ The model cannot set these; they come from the configuration that starts the ser
 
 ### Windows
 
-The data dictionary tools start PxPlus with a helper program and read its answer from a file, so a windowed PxPlus works too. This has been tested on macOS; on Windows it is still to be tried (`pxplus_syntax_check` and `pxplus_dict_check` on a test folder).
+The data dictionary tools start PxPlus with a helper program and read its answer from a file, so a windowed PxPlus works too. On Windows they start it with `-HD`, so no PxPlus window appears. This has been tested on macOS; on Windows it is still to be tried (`pxplus_syntax_check` and `pxplus_dict_check` on a test folder).
 

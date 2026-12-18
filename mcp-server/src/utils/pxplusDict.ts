@@ -89,7 +89,10 @@ export async function runDict(steps: DictStep[], options: DictOptions): Promise<
     await writeFile(request, lines.join('\n') + '\n', 'latin1');
     const timeout = Math.min(Math.max(1, options.timeoutSeconds || DEFAULT_DICT_TIMEOUT), MAX_DICT_TIMEOUT) * 1000;
     const stdout = await new Promise<Buffer>((resolve, reject) => {
-      execFile(config.pxplusExecutablePath, [HELPER, '-arg', request], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout, cwd: work },
+      // Windows: no PxPlus window (-HD must come first after the executable; it does not exist elsewhere, where
+      // PxPlus has no window of its own here)
+      const args = [...(process.platform === 'win32' ? ['-hd'] : []), HELPER, '-arg', request];
+      execFile(config.pxplusExecutablePath, args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout, cwd: work },
         (error, out) => {
           // PxPlus can end with a non-zero code after QUIT; what it printed still counts
           if (error && (!out || out.length === 0)) reject(error);
