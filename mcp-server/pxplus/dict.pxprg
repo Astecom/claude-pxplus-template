@@ -344,7 +344,7 @@ RETURN
 ! The table's physical file: pf$, exists, records, openerr$ (it is there but
 ! does not open, e.g. Error #121 when its embedded IO program is not found)
 FILE_STATE:
-pf$="",exists=0,records=0,openerr$="",iop$="",full$=""
+pf$="",exists=0,records=0,openerr$="",iop$="",full$="",pfexpr$="",pferr$=""
 GOSUB IN_DB
 IF NOT(indb) \
 THEN RETURN
@@ -352,7 +352,31 @@ ti=db'GetTableInfo(tname$)
 pf$=ti'PhysicalFile$,iop$=ti'IOProgram$,full$=""
 IF STP(pf$)="" \
 THEN RETURN
+GOSUB RESOLVE_PF
+IF pferr$<>"" THEN {
+exists=0,records=-1,openerr$=pferr$
+RETURN
+}
 GOSUB OPEN_STATE
+! An expression: where it points, also when the file is not there (yet)
+IF full$="" AND pfexpr$<>"" \
+THEN full$=pf$
+RETURN
+!
+! A physical file given as an expression (it starts with "="): its value, as
+! *dict/tblinfo evaluates it (EVS of the rest); globals come from SETUP.
+! pf$ becomes the value; pfexpr$ keeps the expression; pferr$ when it fails
+RESOLVE_PF:
+pfexpr$="",pferr$=""
+IF LEN(pf$)>1 AND pf$(1,1)="=" THEN {
+pfexpr$=pf$,evok=0,ev$=""
+ev$=EVS(pfexpr$(2),ERR=*NEXT); evok=1
+IF evok AND STP(ev$)<>"" THEN {
+pf$=ev$
+} ELSE {
+pferr$="the physical file "+pfexpr$+" cannot be evaluated"+TBL(evok," ("+MSG(ERR)+")",": it is empty")+"; give setup so the globals it uses are set"
+}
+}
 RETURN
 !
 ! Open pf$ read-only on channel 9: exists, records, openerr$, full$ (where it
@@ -872,6 +896,11 @@ GOSUB NEED_TABLE
 IF halted \
 THEN RETURN
 GOSUB FILE_STATE
+IF pferr$<>"" THEN {
+note$=pferr$
+GOSUB FAIL
+RETURN
+}
 IF exists THEN {
 note$=pf$+" already exists"
 GOSUB FAIL
@@ -1121,7 +1150,7 @@ tname$=tlist$(1,POS(SEP=tlist$+SEP)-1),tlist$=tlist$(POS(SEP=tlist$+SEP)+1)
 IF tname$<>"" THEN {
 GOSUB FILE_STATE
 ti=db'GetTableInfo(tname$)
-cv$=tname$+FS$+ti'Group$+FS$+ti'Description$+FS$+pf$+FS$+ti'IOProgram$+FS$+STR(exists)+FS$+STR(records)+FS$+openerr$+FS$+full$
+cv$=tname$+FS$+ti'Group$+FS$+ti'Description$+FS$+ti'PhysicalFile$+FS$+ti'IOProgram$+FS$+STR(exists)+FS$+STR(records)+FS$+openerr$+FS$+full$
 GOSUB CLEAN
 ln$=MARK$+TB$+"TABLE"+TB$+cv$
 GOSUB EMIT
@@ -1137,7 +1166,7 @@ IF halted \
 THEN RETURN
 GOSUB FILE_STATE
 ti=db'GetTableInfo(tname$)
-cv$=ti'Name$+FS$+ti'Group$+FS$+ti'Description$+FS$+pf$+FS$+ti'IOProgram$+FS$+STR(exists)+FS$+STR(records)+FS$+openerr$+FS$+full$
+cv$=ti'Name$+FS$+ti'Group$+FS$+ti'Description$+FS$+ti'PhysicalFile$+FS$+ti'IOProgram$+FS$+STR(exists)+FS$+STR(records)+FS$+openerr$+FS$+full$
 GOSUB CLEAN
 ln$=MARK$+TB$+"TABLE"+TB$+cv$
 GOSUB EMIT

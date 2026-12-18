@@ -185,9 +185,38 @@ try {
   const withPrefix = (await dictReadTool.handler({ dir, prefixProgram: io + '/' })).data?.tables?.find(t => t.name === 'Log');
   check(withPrefix?.records === 0 && !withPrefix.openError, 'with prefixProgram it opens');
 
+  // A physical file given as an expression: evaluated with the globals setup sets
+  const pool = join(dir, 'pool');
+  mkdirSync(pool);
+  const setup = join(dir, 'setup.pxprg');
+  writeFileSync(setup, `%POOL$="${pool}${process.platform === 'win32' ? '\\' : '/'}"\nEXIT\n`);
+  const exprTable = { op: 'add_table', table: 'Pool', physicalFile: '=%POOL$+"pooldata"', columns: [{ name: 'Code', type: 'S', length: 4 }], indexes: [{ name: 'OpCode', unique: true, segments: [{ column: 'Code' }] }], createFile: true };
+  const exprMade = await apply([exprTable], { setup });
+  check(exprMade.success && existsSync(join(pool, 'pooldata')), `an expression path with setup: the file is made where it points (${exprMade.error || 'done'})`);
+  // Without setup %POOL$ is "": the expression still has a value, the file it names is not there
+  const exprNoSetup = (await dictReadTool.handler({ dir })).data?.tables?.find(t => t.name === 'Pool');
+  check(exprNoSetup?.physicalFile === '=%POOL$+"pooldata"' && !exprNoSetup.fileExists && exprNoSetup.fullPath === 'pooldata',
+    `without setup: the expression and where it then points are shown (${exprNoSetup?.fullPath})`);
+  const exprWithSetup = (await dictReadTool.handler({ dir, setup })).data?.tables?.find(t => t.name === 'Pool');
+  check(exprWithSetup?.fileExists && exprWithSetup.records === 0 && /pooldata$/.test(exprWithSetup.fullPath || ''),
+    `with setup: the file is found where the expression points (${exprWithSetup?.fullPath})`);
+  const exprAgain = await apply([{ op: 'create_file', table: 'Pool' }], { setup, dryRun: true });
+  check(!exprAgain.success && /pooldata already exists/.test(exprAgain.error), `create_file names the evaluated path when it exists (${exprAgain.error})`);
+  // An expression that fails without setup (a substring of an empty global)
+  const exprBad = await apply([{ op: 'add_table', table: 'Pool2', physicalFile: '=%POOL$(1,LEN(%POOL$)-1)+"/pool2"', columns: [{ name: 'Code', type: 'S', length: 4 }], indexes: [{ name: 'OpCode', unique: true, segments: [{ column: 'Code' }] }] }], { setup });
+  const badRead = (await dictReadTool.handler({ dir })).data?.tables?.find(t => t.name === 'Pool2');
+  check(exprBad.success && !badRead?.fileExists && /cannot be evaluated/.test(badRead?.openError || ''),
+    `an expression that fails is reported with the reason (${exprBad.error || badRead?.openError})`);
+  const exprUnset = await apply([{ op: 'create_file', table: 'Pool2' }], { dryRun: true });
+  check(!exprUnset.success && /cannot be evaluated/.test(exprUnset.error) && !/already exists/.test(exprUnset.error),
+    `create_file on such an expression says why, not "already exists" (${exprUnset.error})`);
+  const removedPool2 = await apply([{ op: 'drop_table', table: 'Pool2' }]);
+  check(removedPool2.success, 'drop_table Pool2');
+
   // The health check: a column only in the dictionary, a file that does not open
   await apply([{ op: 'add_column', table: 'Klant', column: { name: 'Extra', type: 'S', length: 3 } }]);
-  const health = (await dictCheckTool.handler({ dir })).data || {};
+  // With setup the Pool table (an expression path) is found and healthy
+  const health = (await dictCheckTool.handler({ dir, setup })).data || {};
   const klantCheck = health.results?.find(t => t.name === 'Klant');
   const logCheck = health.results?.find(t => t.name === 'Log');
   check(klantCheck?.findings.some(f => /not in the file: EXTRA\$/.test(f)) && logCheck?.findings.some(f => /#121/.test(f)) && health.withFindings === 2,
@@ -201,7 +230,7 @@ try {
     { op: 'rename_table', table: 'Log', newName: 'Logboek' }
   ], { prefixProgram: io + '/' });
   const after = (await dictReadTool.handler({ dir })).data?.tables || [];
-  check(removed.success && !existsSync(join(dir, 'klant')) && after.map(t => t.name).join() === 'Logboek',
+  check(removed.success && !existsSync(join(dir, 'klant')) && after.map(t => t.name).join() === 'Logboek,Pool',
     `delete_file, drop_table and rename_table (${removed.error || after.map(t => t.name).join()})`);
 
   const primary = await apply([{ op: 'add_table', table: 'Fout', physicalFile: join(dir, 'fout'), columns: [{ name: 'A', type: 'S', length: 2 }], indexes: [{ name: 'OpA', segments: [{ column: 'A' }] }] }]);
