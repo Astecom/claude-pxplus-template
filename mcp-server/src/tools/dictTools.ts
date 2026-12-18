@@ -296,12 +296,36 @@ function typeOf(value: any): string {
   throw new Error(`Column type "${value}" not understood; use "S" (string) or "N" (numeric)`);
 }
 
+/**
+ * An unknown key is an error: a dry run must not accept what the change would silently ignore
+ */
+function only(value: Record<string, any> | undefined, known: string[], what: string) {
+  for (const key of Object.keys(value || {})) {
+    if (!known.includes(key)) throw new Error(`Unknown key "${key}" in ${what}; known: ${known.join(', ')}`);
+  }
+}
+
+/**
+ * An update with an empty value would change nothing (empty values are not passed on): say so instead
+ */
+function noEmpty(values: Record<string, any> | undefined, what: string) {
+  for (const [key, value] of Object.entries(values || {})) {
+    if (value === '') {
+      throw new Error(key === 'ioProgram'
+        ? 'Removing an embedded IO program (ioProgram "") is not done by this tool; the person does that by hand in Data Dictionary Maintenance. Nothing changed'
+        : `${what} ${key} "" would not clear it: clearing a property is not supported by this tool. Nothing changed`);
+    }
+  }
+}
+
 function indexProps(index: { unique?: boolean; segments?: { column: string; descending?: boolean }[] } | undefined, adding: boolean) {
   const props: Record<string, string | number | boolean> = {};
+  only(index, adding ? ['name', 'unique', 'segments'] : ['unique', 'segments'], adding ? 'index' : 'update_index set');
   if (index?.unique !== undefined || adding) props.UNIQUE = !!index?.unique;
   if (index?.segments) {
     if (!index.segments.length) throw new Error('An index needs at least one segment');
     props.SEG = index.segments.map(s => {
+      only(s, ['column', 'descending'], 'an index segment');
       if (!s.column) throw new Error('Each index segment needs a column');
       return `${s.column}:${s.descending ? 'D' : 'A'}`;
     }).join('\n');
@@ -319,9 +343,31 @@ function need(value: any, what: string, op: string): string {
 /**
  * One operation of pxplus_dict_apply as helper steps (add_table with columns and indexes becomes several)
  */
+const OPERATION_KEYS: Record<string, string[]> = {
+  create_dictionary: [],
+  update_table: ['set'],
+  rename_table: ['newName'],
+  drop_table: [], create_file: [], load_definition: [], delete_file: [],
+  adjust_file: ['allowDataLoss'],
+  add_column: ['column'],
+  update_column: ['column', 'set'],
+  rename_column: ['column', 'newName'],
+  drop_column: ['column'],
+  add_index: ['index'],
+  update_index: ['index', 'set'],
+  rename_index: ['index', 'newName'],
+  drop_index: ['index'],
+};
+
 function stepsOf(operation: any): DictStep[] {
   const op = String(operation?.op || '');
   const table = operation?.table;
+  // add_table carries table properties next to its own keys; mapProps checks those
+  if (OPERATION_KEYS[op]) {
+    only(operation, ['op', ...(op === 'create_dictionary' ? [] : ['table']), ...OPERATION_KEYS[op]], op);
+  }
+  if (op === 'update_table') noEmpty(operation.set, 'table');
+  if (op === 'update_column') noEmpty(operation.set, 'column');
   switch (op) {
     case 'create_dictionary':
       return [{ op }];
@@ -489,8 +535,14 @@ export const dictApplyTool: ToolHandler = {
               properties: { agree: { type: 'boolean', title: 'Make these changes', description: 'The dictionary and the files listed change now' } },
               required: ['agree']
             });
-          } catch {
-            answer = { action: 'cancel' };
+          } catch (error) {
+            // The client could not show the form (it does not support it, or another form is open)
+            return {
+              success: false,
+              error: `The agreement form could not be shown (${error instanceof Error ? error.message : error}); nothing changed. ` +
+                'Retry when the person is at the screen, one change at a time.',
+              data: { plan: planSteps, files: touched }
+            };
           }
         }
         if (answer.action === 'accept' && answer.content?.agree === true) {
