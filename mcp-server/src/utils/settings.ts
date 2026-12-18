@@ -36,7 +36,7 @@ export interface Settings {
   pxplusExecutable: string;
   dict: { read: boolean; apply: boolean; autoFolders: string[]; log: string };
   run: { enabled: boolean; maxSeconds: number };
-  dbg: { enabled: boolean };
+  dbg: { enabled: boolean; start: boolean; attach: boolean };
   disable: string[];
 }
 
@@ -75,6 +75,8 @@ const KEYS: Record<string, { kind: Kind; type: Type; min?: number; max?: number;
   'run.enabled': { kind: 'open', type: 'boolean' },
   'run.maxSeconds': { kind: 'limit', type: 'number', min: 1, max: RUN_MAX_SECONDS },
   'dbg.enabled': { kind: 'open', type: 'boolean' },
+  'dbg.start': { kind: 'open', type: 'boolean' },
+  'dbg.attach': { kind: 'open', type: 'boolean' },
   'disable': { kind: 'closing', type: 'string[]' },
 };
 
@@ -89,11 +91,13 @@ const DEFAULTS: Record<string, any> = {
   'run.enabled': false,
   'run.maxSeconds': RUN_MAX_SECONDS,
   'dbg.enabled': false,
+  'dbg.start': false,
+  'dbg.attach': false,
   'disable': [],
 };
 
 /** Switches turned off when the file that should say something about them cannot be read or is wrong */
-const RISKY = ['dict.apply', 'run.enabled', 'dbg.enabled'];
+const RISKY = ['dict.apply', 'run.enabled', 'dbg.enabled', 'dbg.start', 'dbg.attach'];
 
 interface Parsed {
   values: Record<string, any>;
@@ -401,7 +405,7 @@ export function loadSettings(input: LoadInput): SettingsReport {
       pxplusExecutable: values['pxplusExecutable'],
       dict: { read: values['dict.read'], apply: values['dict.apply'], autoFolders: values['dict.autoFolders'], log: values['dict.log'] },
       run: { enabled: values['run.enabled'], maxSeconds: values['run.maxSeconds'] },
-      dbg: { enabled: values['dbg.enabled'] },
+      dbg: { enabled: values['dbg.enabled'], start: values['dbg.start'], attach: values['dbg.attach'] },
       disable: values['disable'],
     },
     sources: { ...sources, profile: profileSource },

@@ -135,33 +135,85 @@ How the trace is made:
 
 ## pxplus_dbg (off by default, Windows)
 
-`pxplus_dbg` looks at a running PxPlus process on the same machine, the way the DBG console command does. It uses the same `TSK(*...)` calls as `*cmd/system/dbg`, but only the ones that read. Each call starts a small helper, which connects, looks, and always disconnects again.
+`pxplus_dbg` lets Claude debug a PxPlus program for you: start it, walk through it statement by statement, look at variables, the stack and the open files, and let it run to its end. It uses the same `TSK(*...)` calls as the DBG console command (`*cmd/system/dbg`), but without a window: every answer is text.
 
-| op | What it gives | TSK call |
+### Getting started
+
+1. **Turn it on** in the installation file, `%APPDATA%\pxplus-mcp\pxplus-mcp.json` (create it if it does not exist):
+
+   ```json
+   {
+     "dbg": { "enabled": true, "start": true }
+   }
+   ```
+
+   `enabled` offers the tool, `start` lets it start a program. Add `"attach": true` only if you also want it to look at programs that are already running (read [why that is risky](#a-process-the-server-did-not-start-setting-dbgattach) first).
+2. **Restart the server**: in Claude Code, `/mcp` and reconnect `pxplus`. `pxplus_config` shows whether the settings were picked up.
+3. **Ask Claude in your own words**, from the project folder the program is in. For example:
+   - *"Debug `src/ordverw.pxprg` with argument 1000: stop at the start, step to the first READ and show me `KLANT$` and the stack."*
+   - *"Step through the GOSUB CALC_TOTAL and tell me where `TOTAAL` goes wrong."*
+   - *"Show the 10 statements around where it is now, then let it run to the end and tell me how it ended."*
+
+What happens underneath, in one session (the answers are shortened):
+
+| Claude calls | The answer |
+|---|---|
+| `{ "op": "start", "program": "src/ordverw.pxprg", "arguments": ["1000"] }` | `session: "dbg1"`, halted at statement 1 of `ordverw.pxprg` |
+| `{ "op": "step", "session": "dbg1", "count": 5 }` | `steps: 5`, now at statement 12 |
+| `{ "op": "print", "session": "dbg1", "variable": "KLANT$" }` | `value: "Jansen BV"` |
+| `{ "op": "list", "session": "dbg1" }` | statements 7 to 17 |
+| `{ "op": "out", "session": "dbg1" }` | back after the GOSUB, at statement 31 |
+| `{ "op": "go", "session": "dbg1" }` | `ended: "the program ended normally"` (or the error number, line and message) |
+
+Good to know:
+
+- The program must be in the project folder (the folder Claude Code runs in). It runs as you, outside any sandbox, without a window: a program that waits for keyboard input or a screen will not get it.
+- One program at a time. `end` stops it; a session nobody uses for 10 minutes stops by itself.
+- `print` takes one plain variable (`X$`, `%G$`, `REC.FIELD$`, `A[3]`), of the program it is in at that moment: a CALLed program has its own variables.
+- There are no breakpoints: you get somewhere with `step` (up to 50 statements at a time) and `out`.
+- Windows only.
+
+**Why it works this way (measured on Windows, PxPlus 2026).** A TSK request that a process serves while it *runs* can destroy the value of a multi-line function that is being returned: the program then gets Error #26, or carries on with a wrong value. A program that did nothing but call a `DEF FN` in a loop was hit in 5 of 5 runs after only 1 to 6 looks (connect, `where`, disconnect), and in 0 of 3 runs (32 million calls) without looking. A halt right after a function's `RETURN` does the same. So `pxplus_dbg` debugs a program **it starts itself**, and only ever asks something of it while it stands still.
+
+### A program the server starts (setting `dbg.start`)
+
+`start` runs a program from the project folder behind a short lead program and returns a `session`, halted before the program's first statement. A helper that stays alive between calls connects while the lead waits (no function is returning there), halts it, and steps into the program. Nothing is ever executed in the program (`*EXECUTE` is not used): the lead is released by a file.
+
+| op | What it does | TSK call |
 |---|---|---|
-| `tasks` | the PxPlus processes: pid, user, command | `*PROCESS LIST` |
-| `where` (pid) | running or stopped, statement, program | `*WHERE` |
-| `stack` (pid) | the CALL/GOSUB/FOR/WHILE stack | `*CALL LIST` |
-| `files` (pid) | the open files | `*FILE LIST` |
-| `list` (pid, from, to) | statements of the program it is in (around the current one by default); a protected program shows none | `*RETURN:"LST(PGM(n))"` |
-| `print` (pid, variable) | the value of one plain variable in the program the process is in now (a CALLed program has its own variables; globals are seen everywhere) | `*RETURN:"STR(var)"` |
+| `start` (program, arguments) | start it halted; returns `session` | `*OPEN`, `*STOP`, `*PROCEED` |
+| `where` | statement and program | `*WHERE` |
+| `stack` | the CALL/GOSUB/FOR/WHILE/DEF stack | `*CALL LIST` |
+| `files` | the open files | `*FILE LIST` |
+| `list` (from, to) | statements around the current one; a protected program shows none | `*RETURN:"LST(PGM(n))"` |
+| `print` (variable) | one plain variable of the program it is in now | `*RETURN:"STR(var)"` |
+| `step` (count) | 1 to 50 statements, one at a time | `*PROCEED` |
+| `out` | run on until the GOSUB it is in has returned (also from a FOR/WHILE inside it) | `*PROCEED:"<"` |
+| `go` (timeoutSeconds) | let it run to its end and report how it ended | `*CLOSE` |
+| `end` | stop it | `*QUIT` |
 
-What it does not do:
+- **A step on a `RETURN` keeps the value.** Inside a `DEF`, or at the top of a called program or method, a step on a statement with `RETURN` or `EXIT` goes on to the end of the calling statement (`*PROCEED:"3"`); the answer says so. Measured: number and string functions come back right; a single empty step there gives Error #26.
+- **`out` is refused** inside a function and at the top of a called program or method, for the same reason. Over a GOSUB that called a function 20000 times it gave the right total.
+- **One program at a time.** A session ends itself after 600 seconds without a request; the program is then stopped. When the server stops, it stops the programs it started.
+- **`go`** waits at most `timeoutSeconds` (default 30, at most `run.maxSeconds`); a program still running after that is stopped.
+- The program runs **outside any sandbox**, with the rights of whoever runs the server.
 
-- **No changes to the process.** Nothing is halted, stepped, executed or killed: `*STOP`, `*RUN`, `*PROCEED`, `*EXECUTE` and `*QUIT` are never sent.
-- **Only plain variables in `print`.** It takes `X$`, `%G$`, `REC.FIELD$` or `A[3]`. A function, an `FN`, an object property or an expression is refused, because evaluating it would run code inside the process, in the middle of what it is doing.
+### A process the server did not start (setting `dbg.attach`)
 
-What the answers mean:
+`where`, `stack`, `files`, `list` and `print` also take a `pid` (from `tasks`) instead of a session, but only with the setting `dbg.attach` **and** `acceptRisk: true` in the call, and every answer carries the warning above. Each call starts a small helper that connects, looks and disconnects. Such a process is never halted, stepped or stopped. Use it only on a process whose results do not matter.
 
-- **Error #12** when connecting: there is no such PxPlus process.
-- **Error #86**: the process ended while it was looked at.
-- **Error #0**: the process is busy, for example inside a long `WAIT`, an `INVOKE WAIT` or a spawn. Try again.
+`tasks` lists the PxPlus processes (pid, user, command) and touches none of them.
+
+### Other rules and answers
+
+- **Only plain variables in `print`**: `X$`, `%G$`, `REC.FIELD$` or `A[3]`. A function, an `FN`, an object property or an expression is refused, because evaluating it would run code inside the program.
+- **Error #12** when connecting: there is no such PxPlus process. **Error #86**: it ended. **Error #0**: it is busy (a long `WAIT`, an `INVOKE WAIT` or a spawn).
 
 It works on Windows only. On macOS, `TSK(*PROCESS LIST)` is empty and `TSK(*OPEN)` gives Error #15 (measured with PxPlus 2023); Linux is not tested.
 
-It is off by default. Turn it on with the start flag `--enable-pxplus-dbg`, or with `dbg.enabled` in the installation file. Whoever turns it on decides that the AI may look into the PxPlus processes on that machine, including the values of their variables.
+The tool is off by default: turn it on with the start flag `--enable-pxplus-dbg` or `dbg.enabled` in the installation file; that alone gives `tasks`. `dbg.start` and `dbg.attach` are separate and can only be turned on in the installation file. Whoever turns them on decides that the AI may run programs, or look into running processes, on that machine.
 
-`npm run check-dbg` tests it. On every system it checks which variables `print` accepts and that the helper sends only read calls. On Windows it also starts a target process of its own, looks at it with every op, and checks that the process runs on and ends with its values unchanged.
+`npm run check-dbg` tests it. On every system: which variables `print` accepts, that the one-off helper sends only read calls, and that the session helper never executes anything. On Windows it starts a program of its own and steps through it (into and over function returns, out of a GOSUB full of function calls, into a CALLed program), checks the values and the end result, stops a second one with `end`, and looks at a running process with `pid` (refused without `acceptRisk`), which must end unchanged.
 
 ## What the server may do: settings
 
@@ -192,6 +244,11 @@ The installation file lives outside `~/.pxplus-claude`, so a new install keeps i
     "enabled": false,
     "maxSeconds": 60
   },
+  "dbg": {
+    "enabled": true,
+    "start": true,
+    "attach": false
+  },
   "disable": ["pxplus_compile"],
   "profiles": {
     "unattended": { "dict": { "apply": false } }
@@ -209,6 +266,8 @@ The installation file lives outside `~/.pxplus-claude`, so a new install keeps i
 | `run.enabled` | `--enable-pxplus-run` | offer `pxplus_run` | only `false` |
 | `run.maxSeconds` | `120` | longest run (1-120) | only lower |
 | `dbg.enabled` | `--enable-pxplus-dbg` | offer `pxplus_dbg` (Windows) | only `false` |
+| `dbg.start` | `false` | `pxplus_dbg` may start a program and debug it (outside any sandbox) | only `false` |
+| `dbg.attach` | `false` | `pxplus_dbg` may look at a process it did not start (with `acceptRisk`; can corrupt it) | only `false` |
 | `disable` | `[]` | names of tools not to offer (not `pxplus_config`) | adds to the list |
 
 A value in the installation file wins over the start flag or environment variable it replaces; the flags and variables keep working as before.
@@ -219,7 +278,7 @@ A value in the installation file wins over the start flag or environment variabl
 
 ### Mistakes in a file
 
-The server always starts. A file that is not valid JSON, a setting it does not know or a wrong value is reported (stderr and `pxplus_config`), and the safe side is taken: the settings of that section in that file are not used, and `dict.apply`, `run.enabled` and `dbg.enabled` are off while their section has an error. Reading stays possible.
+The server always starts. A file that is not valid JSON, a setting it does not know or a wrong value is reported (stderr and `pxplus_config`), and the safe side is taken: the settings of that section in that file are not used, and `dict.apply`, `run.enabled`, `dbg.enabled`, `dbg.start` and `dbg.attach` are off while their section has an error. Reading stays possible.
 
 `npm run check-settings` checks these rules (no PxPlus needed; it uses only temporary folders).
 
