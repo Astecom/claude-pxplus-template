@@ -63,8 +63,8 @@ try {
   r = load({ argv: ['--enable-dict-apply'], install: { dict: { apply: false, autoFolders: [other] } }, env: { PXPLUS_DICT_AUTO: allowed } });
   check(!r.settings.dict.apply && r.sources['dict.apply'] === 'installation file', 'the installation file can turn off what a start flag turned on');
   check(r.settings.dict.autoFolders.length === 2, 'installation folders are added to PXPLUS_DICT_AUTO');
-  r = load({ install: { run: { enabled: true, maxSeconds: 60 }, pxplusExecutable: '/opt/pxplus' } });
-  check(r.settings.run.enabled && r.settings.run.maxSeconds === 60 && r.settings.pxplusExecutable === '/opt/pxplus',
+  r = load({ install: { run: { enabled: true, maxSeconds: 60 }, pxplusExecutable: join(other, 'pxplus') } });
+  check(r.settings.run.enabled && r.settings.run.maxSeconds === 60 && r.settings.pxplusExecutable === join(other, 'pxplus'),
     'the installation file can turn run on and set the executable');
   r = load({ install: { dict: { log: '~/changes.log' } } });
   check(r.settings.dict.log === join(home, 'changes.log'), '~ in a path of the installation file is the home folder');
